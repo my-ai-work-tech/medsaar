@@ -1,0 +1,32 @@
+services:
+  db:
+    image: postgres:18
+    container_name: medsaar-pg18-local
+    environment:
+      POSTGRES_DB: medsaar
+      POSTGRES_USER: medsaar_app
+      POSTGRES_PASSWORD: local_dev_password_123
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg18_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medsaar_app -d medsaar"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    container_name: medsaar-api-local
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg18_data:
+
