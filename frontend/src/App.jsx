@@ -581,6 +581,93 @@ const SPECIALIST_MAP = {
 };
 
 // ============================================================================
+// FAMILY RELATIONSHIPS (MIRRORS THE RULES IN backend/app/main.py)
+// ============================================================================
+const RELATIONSHIP_OPTIONS = [
+  { value: 'main', label: 'Main Profile (Self)', unique: true },
+  { value: 'spouse', label: 'Spouse', unique: true },
+  { value: 'father', label: 'Father', unique: true, gender: 'male', age: 'older' },
+  { value: 'mother', label: 'Mother', unique: true, gender: 'female', age: 'older' },
+  { value: 'father_in_law', label: 'Father-in-law', unique: true, gender: 'male', age: 'older' },
+  { value: 'mother_in_law', label: 'Mother-in-law', unique: true, gender: 'female', age: 'older' },
+  { value: 'son', label: 'Son', gender: 'male', age: 'younger' },
+  { value: 'daughter', label: 'Daughter', gender: 'female', age: 'younger' },
+  { value: 'brother', label: 'Brother', gender: 'male' },
+  { value: 'sister', label: 'Sister', gender: 'female' },
+];
+
+// Relationship of one active profile, using the same fallbacks as the backend
+const getRelationship = (profile, activeProfiles) => {
+  if (!profile) return '';
+  if (profile.relationship) return profile.relationship;
+  if (profile.is_default) return 'main';
+  const hasMain = activeProfiles.some((p) => p.relationship === 'main' || p.is_default);
+  return !hasMain && activeProfiles[0]?.profile_id === profile.profile_id ? 'main' : '';
+};
+
+// Why an option cannot be picked right now ('' means it can)
+const getRelationshipBlock = (option, activeProfiles, editingId) => {
+  const others = activeProfiles.filter((p) => p.profile_id !== editingId);
+  const editing = activeProfiles.find((p) => p.profile_id === editingId);
+  if (others.length === 0) return option.value === 'main' ? '' : 'first profile must be Main';
+  if (editing && getRelationship(editing, activeProfiles) === 'main') {
+    return option.value === 'main' ? '' : 'Main Profile cannot be changed here';
+  }
+  if (option.unique && others.some((p) => getRelationship(p, activeProfiles) === option.value)) {
+    return 'already added';
+  }
+  return '';
+};
+
+const getRelationshipError = ({ relationship, gender, age }, activeProfiles, editingId = null) => {
+  const option = RELATIONSHIP_OPTIONS.find((o) => o.value === relationship);
+  if (!option) return 'Select the relationship of this patient to the Main Profile.';
+  const block = getRelationshipBlock(option, activeProfiles, editingId);
+  if (block) return `${option.label} cannot be selected: ${block}.`;
+  if (option.gender && gender !== option.gender) {
+    return `Gender must be ${option.gender === 'male' ? 'Male' : 'Female'} for ${option.label}.`;
+  }
+  const main = activeProfiles.find(
+    (p) => p.profile_id !== editingId && getRelationship(p, activeProfiles) === 'main'
+  );
+  if (main && option.age === 'older' && !(Number(age) > Number(main.age))) {
+    return `${option.label} must be older than ${main.full_name} (age ${main.age}).`;
+  }
+  if (main && option.age === 'younger' && !(Number(age) < Number(main.age))) {
+    return `${option.label} must be younger than ${main.full_name} (age ${main.age}).`;
+  }
+  return '';
+};
+
+function RelationshipSelect({ value, onChange, activeProfiles, editingId = null }) {
+  return (
+    <div>
+      <label className="block font-semibold text-slate-600 mb-1">Relationship</label>
+      <select
+        required
+        aria-label="Relationship"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+      >
+        <option value="" disabled>
+          Select relationship
+        </option>
+        {RELATIONSHIP_OPTIONS.map((opt) => {
+          const block = getRelationshipBlock(opt, activeProfiles, editingId);
+          return (
+            <option key={opt.value} value={opt.value} disabled={Boolean(block)}>
+              {opt.label}
+              {block ? ` (${block})` : ''}
+            </option>
+          );
+        })}
+      </select>
+    </div>
+  );
+}
+
+// ============================================================================
 // CLINICAL BIOMARKER CANONICALIZER (UNIFIES LAB NAME SYNONYMS & LOINC CODES)
 // ============================================================================
 const CANONICAL_BIOMARKERS = [
@@ -940,23 +1027,87 @@ const buildSourceDateDedupKey = (profileId, sourceType, sourceName, reportDate) 
   return `${(profileId || '').toLowerCase().trim()}::${normalizeSourceKey(sourceType, sourceName)}::${datePart}`;
 };
 
+// Duplicate rule (mirrors backend): same file name (unless the test dates differ),
+// OR same test date with >=80% lab name match
+const LAB_MATCH_THRESHOLD = 80;
+const LAB_NOISE_WORDS = new Set([
+  'pvt', 'private', 'ltd', 'limited', 'llp', 'inc', 'the', 'lab', 'labs', 'laboratory',
+  'laboratories', 'diagnostic', 'diagnostics', 'centre', 'center',
+]);
+
+// Generic endings stripped even when glued to the name, e.g. "PathLabs" -> "Path"
+const LAB_NOISE_SUFFIX =
+  /(?<=...)(laboratories|laboratory|diagnostics|diagnostic|private|limited|centre|center|labs|lab|pvt|ltd|llp)$/;
+
+const getLabCore = (tokens) => {
+  let core = tokens.filter((t) => !LAB_NOISE_WORDS.has(t)).join('') || tokens.join('');
+  while (LAB_NOISE_SUFFIX.test(core)) core = core.replace(LAB_NOISE_SUFFIX, '');
+  return core;
+};
+
+const normalizeFileName = (name) =>
+  (name || '')
+    .replace(/^[0-9a-f]{16}_/, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 100)
+    .toLowerCase();
+
+const levenshteinRatio = (a, b) => {
+  if (!a || !b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)));
+    }
+    prev = cur;
+  }
+  const longest = Math.max(a.length, b.length);
+  return ((longest - prev[b.length]) * 100) / longest;
+};
+
+const getLabSimilarity = (a, b) => {
+  const tokens = (s) => normalizeTextKey(s).split(' ').filter(Boolean);
+  const ta = tokens(a);
+  const tb = tokens(b);
+  return Math.max(
+    levenshteinRatio(ta.join(''), tb.join('')),
+    levenshteinRatio(getLabCore(ta), getLabCore(tb))
+  );
+};
+
+const getDuplicateReason = (report, { labName, testDate, fileName }) => {
+  const newFile = normalizeFileName(fileName);
+  const oldDate = String(report.report_date || '').slice(0, 10);
+  const newDate = String(testDate || '').slice(0, 10);
+  const datesDiffer = Boolean(oldDate && newDate && oldDate !== newDate);
+  if (newFile && newFile === normalizeFileName(report.file_name) && !datesDiffer) return 'FILE_NAME';
+  if (
+    newDate &&
+    newDate === oldDate &&
+    getLabSimilarity(labName, report.source_name || report.lab_name) >= LAB_MATCH_THRESHOLD
+  ) {
+    return 'LAB_NAME';
+  }
+  return '';
+};
+
+const DUPLICATE_REASON_TEXT = {
+  SAME_FILE: 'This exact file has already been uploaded.',
+  FILE_NAME: 'A report with the same file name and test date already exists.',
+  LAB_NAME: 'A report from a matching lab (80% or more) with the same test date already exists.',
+};
+
 const findDuplicateActiveReport = (
   allReports,
   allProfiles,
-  { profileId, profileName, labName, testDate }
+  { profileId, profileName, labName, testDate, fileName }
 ) => {
-  const targetLab = normalizeTextKey(labName);
-  const targetDate =
-    typeof testDate === 'string' && testDate.length >= 10 ? testDate.slice(0, 10) : '';
   const targetProfName = normalizeTextKey(profileName);
-  if (!targetLab || !targetDate) return null;
-
   return (
     allReports.find((r) => {
       if (r.deleted_at) return false;
-      const repDate = typeof r.report_date === 'string' ? r.report_date.slice(0, 10) : '';
-      const repLab = normalizeTextKey(r.source_name || r.lab_name);
-      if (repDate !== targetDate || repLab !== targetLab) return false;
+      if (!getDuplicateReason(r, { labName, testDate, fileName })) return false;
 
       if (profileId && r.profile_id === profileId) return true;
       if (targetProfName) {
@@ -1904,6 +2055,7 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsDraft, setSettingsDraft] = useState(() => loadLocalUiPrefs(null));
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [duplicateAlert, setDuplicateAlert] = useState(null);
 
   const showToast = useCallback((message, tone = 'info') => {
     setToast({ message, tone });
@@ -2208,7 +2360,8 @@ export default function App() {
     if (!hitlModal) return null;
     const labName = hitlModal.extractedLabName || '';
     const testDate = hitlModal.extractedReportDate || '';
-    if (!labName || !testDate) return null;
+    const fileName = uploadFileName;
+    if (!fileName && (!labName || !testDate)) return null;
 
     if (hitlModal.actionMode === 'CREATE_NEW') {
       const targetName = hitlModal.newProfileData?.full_name || hitlModal.extractedName || '';
@@ -2217,6 +2370,7 @@ export default function App() {
         profileName: targetName,
         labName,
         testDate,
+        fileName,
       });
     }
 
@@ -2226,8 +2380,35 @@ export default function App() {
       profileName: chosenProf?.full_name || '',
       labName,
       testDate,
+      fileName,
     });
-  }, [hitlModal, reports, profiles]);
+  }, [hitlModal, reports, profiles, uploadFileName]);
+
+  const showDuplicatePopup = (existing, { profileName, reason, fileName }) => {
+    setDuplicateAlert({
+      reason: DUPLICATE_REASON_TEXT[reason] || DUPLICATE_REASON_TEXT.LAB_NAME,
+      fileName,
+      profileName,
+      sourceName: existing.source_name,
+      reportDate: existing.report_date,
+      uploadedAt: existing.uploaded_at || existing.created_at,
+      reportId: existing.report_id,
+    });
+  };
+
+  // Pop up as soon as the confirmation screen detects a duplicate
+  useEffect(() => {
+    if (!hitlModal || !hitlDuplicateReport) return;
+    showDuplicatePopup(hitlDuplicateReport, {
+      profileName: profiles.find((p) => p.profile_id === hitlDuplicateReport.profile_id)?.full_name,
+      reason: getDuplicateReason(hitlDuplicateReport, {
+        labName: hitlModal.extractedLabName,
+        testDate: hitlModal.extractedReportDate,
+        fileName: uploadFileName,
+      }),
+      fileName: uploadFileName,
+    });
+  }, [hitlDuplicateReport?.report_id]);
 
   // ============================================================================
   // AUTH HANDLERS (FIREBASE PHONE AUTH IN LIVE MODE + DEMO MODE FALLBACK)
@@ -2485,6 +2666,7 @@ export default function App() {
         age: '',
         gender: 'male',
         abha_address: '',
+        relationship: activeProfiles.length === 0 ? 'main' : '',
         parental_consent: false,
       },
     });
@@ -2501,6 +2683,7 @@ export default function App() {
         age: prof.age != null ? String(prof.age) : '',
         gender: prof.gender || 'other',
         abha_address: prof.abha_address || '',
+        relationship: getRelationship(prof, activeProfiles),
         parental_consent: Boolean(prof.parental_consent),
       },
     });
@@ -2529,6 +2712,19 @@ export default function App() {
       return;
     }
 
+    // openCreateProfileModal can run before the profile list has refreshed
+    const relationship =
+      activeProfiles.length === 0 ? 'main' : profileModal.data.relationship || '';
+    const relationshipError = getRelationshipError(
+      { relationship, gender, age: numericAge },
+      activeProfiles,
+      profileModal.profileId || null
+    );
+    if (relationshipError) {
+      setProfileModalError(relationshipError);
+      return;
+    }
+
     profileSaveLockRef.current = true;
     setProfileSaving(true);
     setProfileModalError('');
@@ -2548,6 +2744,7 @@ export default function App() {
               age: numericAge,
               gender: gender || 'other',
               abha_address: (abha_address || '').trim() || null,
+              relationship,
               parental_consent_verified: Boolean(parental_consent),
               ui_preferences: sanitizeUiPrefs(uiPrefs),
             }),
@@ -2565,7 +2762,8 @@ export default function App() {
           age: numericAge,
           gender: gender || 'other',
           abha_address: (abha_address || '').trim(),
-          is_default: activeProfiles.length === 0,
+          relationship,
+          is_default: relationship === 'main',
           is_minor: numericAge < 18,
           parental_consent: Boolean(parental_consent),
           ui_preferences: sanitizeUiPrefs(uiPrefs),
@@ -2592,6 +2790,7 @@ export default function App() {
               age: numericAge,
               gender: gender || 'other',
               abha_address: (abha_address || '').trim() || null,
+              relationship,
               parental_consent_verified: Boolean(parental_consent),
             }),
           });
@@ -2610,6 +2809,8 @@ export default function App() {
                   age: numericAge,
                   gender: gender || 'other',
                   abha_address: (abha_address || '').trim(),
+                  relationship,
+                  is_default: relationship === 'main',
                   is_minor: numericAge < 18,
                   parental_consent: Boolean(parental_consent),
                 }
@@ -2738,14 +2939,18 @@ export default function App() {
       profileName: selectedProfile?.full_name || '',
       labName: rep.source_name,
       testDate: rep.report_date,
+      fileName: rep.file_name,
     });
     if (dupActive) {
-      showToast(
-        `Cannot restore: an active report already exists for ${rep.source_name} on ${formatShortDate(
-          rep.report_date
-        )}.`,
-        'error'
-      );
+      showDuplicatePopup(dupActive, {
+        profileName: selectedProfile?.full_name,
+        reason: getDuplicateReason(dupActive, {
+          labName: rep.source_name,
+          testDate: rep.report_date,
+          fileName: rep.file_name,
+        }),
+        fileName: rep.file_name,
+      });
       return;
     }
 
@@ -2793,9 +2998,19 @@ export default function App() {
       profileName: targetProf?.full_name || '',
       labName: incomingReport.source_name,
       testDate: incomingReport.report_date,
+      fileName: incomingReport.file_name,
     });
 
     if (existingActive) {
+      showDuplicatePopup(existingActive, {
+        profileName: targetProf?.full_name,
+        reason: getDuplicateReason(existingActive, {
+          labName: incomingReport.source_name,
+          testDate: incomingReport.report_date,
+          fileName: incomingReport.file_name,
+        }),
+        fileName: incomingReport.file_name,
+      });
       return {
         deduplicated: true,
         blockedDuplicate: true,
@@ -2838,7 +3053,6 @@ export default function App() {
       hasActiveProfiles &&
       selectedProfile &&
       !selectedProfile.deleted_at &&
-      uploadSourceName.trim() &&
       uploadReportDate
     ) {
       const preDup = findDuplicateActiveReport(reports, profiles, {
@@ -2846,6 +3060,7 @@ export default function App() {
         profileName: selectedProfile.full_name,
         labName: uploadSourceName.trim(),
         testDate: uploadReportDate,
+        fileName: uploadFileName,
       });
       if (preDup) {
         setUploadBanner({
@@ -2859,12 +3074,15 @@ export default function App() {
           addedCount: 0,
           skippedCount: (preDup.observations || []).length,
         });
-        showToast(
-          `Duplicate report prevented: "${preDup.source_name}" (Test Date ${formatShortDate(
-            preDup.report_date
-          )}) already exists for ${selectedProfile.full_name}.`,
-          'warning'
-        );
+        showDuplicatePopup(preDup, {
+          profileName: selectedProfile.full_name,
+          reason: getDuplicateReason(preDup, {
+            labName: uploadSourceName.trim(),
+            testDate: uploadReportDate,
+            fileName: uploadFileName,
+          }),
+          fileName: uploadFileName,
+        });
         return;
       }
     }
@@ -3076,12 +3294,15 @@ export default function App() {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }
           }
-          showToast(
-            wasDup
-              ? `Duplicate report detected for ${prof?.full_name || pid} — no duplicate data added.`
-              : `Report saved to ${prof?.full_name || pid}. Longitudinal trends updated.`,
-            wasDup ? 'warning' : 'success'
-          );
+          if (wasDup) {
+            showDuplicatePopup(data, {
+              profileName: prof?.full_name || pid,
+              reason: data.duplicate_reason,
+              fileName: uploadFileName,
+            });
+          } else {
+            showToast(`Report saved to ${prof?.full_name || pid}. Longitudinal trends updated.`, 'success');
+          }
         }
       } catch (err) {
         showToast(err.message, 'error');
@@ -3185,14 +3406,9 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }
         }
-        showToast(
-          res.blockedDuplicate
-            ? `Duplicate report blocked for ${targetProf.full_name} (${draftReport.source_name} • ${formatShortDate(
-                draftReport.report_date
-              )}).`
-            : `Report uploaded & saved to ${targetProf.full_name}. Main dashboard is now active.`,
-          res.blockedDuplicate ? 'warning' : 'success'
-        );
+        if (!res.blockedDuplicate) {
+          showToast(`Report uploaded & saved to ${targetProf.full_name}. Main dashboard is now active.`, 'success');
+        }
       } else {
         let recommendedAction = 'CONFIRM_TARGET_PROFILE';
         let reason = 'FUZZY_MATCH_CONFIRM (75%–99% on uploading profile)';
@@ -3301,6 +3517,16 @@ export default function App() {
             return;
           }
 
+          const relationship = activeProfiles.length === 0 ? 'main' : np.relationship || '';
+          const relationshipError = getRelationshipError(
+            { relationship, gender: np.gender || 'other', age: numericAge },
+            activeProfiles
+          );
+          if (relationshipError) {
+            setHitlModal((h) => (h ? { ...h, errorMessage: relationshipError } : h));
+            return;
+          }
+
           let createdId = `PRF-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
           if (hitlModal.isLive) {
             const createRes = await fetch(`${API_BASE}/v1/profiles`, {
@@ -3314,6 +3540,7 @@ export default function App() {
                 age: numericAge,
                 gender: np.gender || 'other',
                 abha_address: (np.abha_address || '').trim() || null,
+                relationship,
                 parental_consent_verified: Boolean(np.parental_consent),
               }),
             });
@@ -3338,7 +3565,8 @@ export default function App() {
             age: numericAge,
             gender: np.gender || 'other',
             abha_address: (np.abha_address || '').trim(),
-            is_default: activeProfiles.length === 0,
+            relationship,
+            is_default: relationship === 'main',
             is_minor: numericAge < 18,
             parental_consent: Boolean(np.parental_consent),
             deleted_at: null,
@@ -3430,12 +3658,15 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
         await fetchLiveReportsForProfile(finalProfileId);
-        showToast(
-          wasDup
-            ? `Duplicate report detected for ${finalProfileName} — existing records preserved without duplication.`
-            : `Report saved to ${finalProfileName}. Showing updated Longitudinal Trends.`,
-          wasDup ? 'warning' : 'success'
-        );
+        if (wasDup) {
+          showDuplicatePopup(data, {
+            profileName: finalProfileName,
+            reason: data.duplicate_reason,
+            fileName: uploadFileName,
+          });
+        } else {
+          showToast(`Report saved to ${finalProfileName}. Showing updated Longitudinal Trends.`, 'success');
+        }
         return;
       }
 
@@ -3457,14 +3688,9 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }
       }
-      showToast(
-        res.blockedDuplicate
-          ? `Duplicate report blocked for ${finalProfileName} (${hitlModal.draftReport.source_name} • ${formatShortDate(
-              hitlModal.draftReport.report_date
-            )}).`
-          : `Report saved to ${finalProfileName}. Showing updated Longitudinal Trends.`,
-        res.blockedDuplicate ? 'warning' : 'success'
-      );
+      if (!res.blockedDuplicate) {
+        showToast(`Report saved to ${finalProfileName}. Showing updated Longitudinal Trends.`, 'success');
+      }
     } catch (err) {
       const msg = err?.message || 'Failed to save report mapping.';
       setHitlModal((h) => (h ? { ...h, errorMessage: msg } : h));
@@ -3555,7 +3781,9 @@ export default function App() {
         reportDate: fhirReport.report_date,
         observations: fhirReport.observations,
       });
-      showToast('90-Day ABDM Sandbox FHIR R4 baseline pulled and deduplicated.', 'success');
+      if (!res.blockedDuplicate) {
+        showToast('90-Day ABDM Sandbox FHIR R4 baseline pulled and deduplicated.', 'success');
+      }
     } catch (err) {
       showToast(err.message || 'ABDM pull failed.', 'error');
     } finally {
@@ -3824,7 +4052,7 @@ export default function App() {
           </p>
           <p className="mt-0.5 text-[11px]">
             {uploadBanner.blockedDuplicate
-              ? `Existing report ${uploadBanner.reportId} already contains this lab & test date — zero duplicate biomarkers created.`
+              ? `Existing report ${uploadBanner.reportId} already covers this upload — zero duplicate biomarkers created.`
               : `${uploadBanner.addedCount} new parameter(s) added, ${uploadBanner.skippedCount} duplicate reading(s) skipped.`}
           </p>
         </div>
@@ -4118,6 +4346,48 @@ export default function App() {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {duplicateAlert && (
+        <div
+          onClick={() => setDuplicateAlert(null)}
+          className="fixed inset-0 z-[58] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="duplicate-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden text-xs"
+          >
+            <div className="bg-red-50 px-5 py-4 border-b border-red-200 flex items-center gap-3">
+              <AlertTriangle className="w-6 h-6 text-red-600 shrink-0" />
+              <h3 id="duplicate-title" className="text-sm font-bold text-red-950">
+                Duplicate Report: Not Added
+              </h3>
+            </div>
+            <div className="p-5 space-y-3 text-slate-700">
+              <p className="font-semibold">{duplicateAlert.reason}</p>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1 text-[11px]">
+                {duplicateAlert.fileName && <p className="break-all">Your file: {duplicateAlert.fileName}</p>}
+                <p>Existing report: {duplicateAlert.sourceName || 'Lab Report'}</p>
+                <p>Test date: {formatShortDate(duplicateAlert.reportDate)}</p>
+                <p>Uploaded on: {formatDateTime(duplicateAlert.uploadedAt)}</p>
+                {duplicateAlert.profileName && <p>Profile: {duplicateAlert.profileName}</p>}
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => setDuplicateAlert(null)}
+                  className="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold"
+                >
+                  OK
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -5362,6 +5632,17 @@ export default function App() {
                 </div>
               </div>
 
+              <RelationshipSelect
+                value={
+                  activeProfiles.length === 0 ? 'main' : profileModal.data.relationship || ''
+                }
+                activeProfiles={activeProfiles}
+                editingId={profileModal.profileId || null}
+                onChange={(relationship) =>
+                  setProfileModal((m) => ({ ...m, data: { ...m.data, relationship } }))
+                }
+              />
+
               <div>
                 <label className="block font-semibold text-slate-600 mb-1">
                   ABHA Address (Optional, e.g., name@abdm or name@sbx)
@@ -5745,6 +6026,22 @@ export default function App() {
                       </select>
                     </div>
                   </div>
+
+                  <RelationshipSelect
+                    value={
+                      activeProfiles.length === 0
+                        ? 'main'
+                        : hitlModal.newProfileData?.relationship || ''
+                    }
+                    activeProfiles={activeProfiles}
+                    onChange={(relationship) =>
+                      setHitlModal((h) => ({
+                        ...h,
+                        errorMessage: '',
+                        newProfileData: { ...h.newProfileData, relationship },
+                      }))
+                    }
+                  />
 
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">

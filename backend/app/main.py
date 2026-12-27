@@ -1025,6 +1025,113 @@ async def _fetch_account_profiles(
     return result
 
 
+# ----------------------------------------------------------------------------
+# DUPLICATE UPLOAD DETECTION: same file, same file name, or >=80% lab name match
+# ----------------------------------------------------------------------------
+_LAB_MATCH_THRESHOLD = 80.0
+_LAB_NOISE_WORDS = {
+    "pvt", "private", "ltd", "limited", "llp", "inc", "the", "lab", "labs", "laboratory",
+    "laboratories", "diagnostic", "diagnostics", "centre", "center",
+}
+# Generic endings stripped even when glued to the name, e.g. "PathLabs" -> "Path"
+_LAB_NOISE_SUFFIX = re.compile(
+    r"(?<=...)(laboratories|laboratory|diagnostics|diagnostic|private|limited|centre|center|labs|lab|pvt|ltd|llp)$"
+)
+_URI_HASH_PREFIX = re.compile(r"^([0-9a-f]{16})_(.+)$")
+
+
+def _split_stored_uri(uri: Optional[str]) -> Tuple[str, str]:
+    """Stored objects are named '<sha256[:16]>_<file name>'. Returns (hash, lowercase name)."""
+    base = (uri or "").rsplit("/", 1)[-1]
+    m = _URI_HASH_PREFIX.match(base)
+    return (m.group(1), m.group(2).lower()) if m else ("", base.lower())
+
+
+def _levenshtein_ratio(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        cur = [i]
+        for j, cb in enumerate(b, start=1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    longest = max(len(a), len(b))
+    return (longest - prev[-1]) * 100.0 / longest
+
+
+def _lab_core(tokens: List[str]) -> str:
+    core = "".join(t for t in tokens if t not in _LAB_NOISE_WORDS) or "".join(tokens)
+    while True:
+        shorter = _LAB_NOISE_SUFFIX.sub("", core)
+        if shorter == core:
+            return core
+        core = shorter
+
+
+def _lab_similarity(a: Optional[str], b: Optional[str]) -> float:
+    ta = re.sub(r"[^a-z0-9]+", " ", (a or "").lower()).split()
+    tb = re.sub(r"[^a-z0-9]+", " ", (b or "").lower()).split()
+    return max(
+        _levenshtein_ratio("".join(ta), "".join(tb)),
+        _levenshtein_ratio(_lab_core(ta), _lab_core(tb)),
+    )
+
+
+async def _find_duplicate_report(
+    conn: asyncpg.Connection,
+    *,
+    profile_id: str,
+    uri: str,
+    lab_name: str,
+    report_date: date,
+    date_known: bool,
+) -> Optional[Dict[str, Any]]:
+    """Returns the DUPLICATE_SKIPPED response if an active report already matches."""
+    rcols = _TABLE_COLUMNS.get("reports", set())
+    uri_col = "gcs_uri" if "gcs_uri" in rcols else "s3_encrypted_uri"
+    del_filter = "AND deleted_at IS NULL" if "deleted_at" in rcols else ""
+    rows = await conn.fetch(
+        f"""
+        SELECT report_id::text, {uri_col} AS uri, lab_name, report_date, created_at
+        FROM reports
+        WHERE profile_id = $1 {del_filter}
+        ORDER BY created_at ASC
+        """,
+        profile_id,
+    )
+    new_hash, new_name = _split_stored_uri(uri)
+    for r in rows:
+        old_hash, old_name = _split_stored_uri(r["uri"])
+        if new_hash and new_hash == old_hash:
+            reason = "SAME_FILE"
+        elif new_name and new_name == old_name and (not date_known or r["report_date"] == report_date):
+            # Same name is allowed only when both test dates are known and differ
+            reason = "FILE_NAME"
+        elif r["report_date"] == report_date and _lab_similarity(lab_name, r["lab_name"]) >= _LAB_MATCH_THRESHOLD:
+            reason = "LAB_NAME"
+        else:
+            continue
+        return _duplicate_response(r, profile_id, reason)
+    return None
+
+
+def _duplicate_response(row: Any, profile_id: str, reason: str) -> Dict[str, Any]:
+    return {
+        "status": "DUPLICATE_SKIPPED",
+        "deduplicated": True,
+        "duplicate_reason": reason,
+        "report_id": row["report_id"],
+        "profile_id": profile_id,
+        "source_name": row["lab_name"],
+        "report_date": row["report_date"].isoformat() if row["report_date"] else None,
+        "uploaded_at": row["created_at"].isoformat() if row["created_at"] else None,
+        "inserted_observations": 0,
+        "updated_observations": 0,
+        "observations": [],
+    }
+
+
 async def _upsert_deduplicated_report(
     conn: asyncpg.Connection,
     *,
@@ -1627,6 +1734,7 @@ async def list_profile_reports(
     for r in rep_rows:
         uri = r["uri"] or ""
         fname = uri.rsplit("/", 1)[-1] if "/" in uri else uri
+        fname = _URI_HASH_PREFIX.sub(r"\2", fname)
         created_iso = r["created_at"].isoformat() if r["created_at"] else None
         reports.append(
             {
@@ -1672,6 +1780,26 @@ async def upload_report(
     await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
+
+        # The exact same file already stored on this account: reject before running OCR
+        rcols = _TABLE_COLUMNS.get("reports", set())
+        uri_col = "gcs_uri" if "gcs_uri" in rcols else "s3_encrypted_uri"
+        del_filter = "AND deleted_at IS NULL" if "deleted_at" in rcols else ""
+        same_file = await conn.fetchrow(
+            f"""
+            SELECT report_id::text, profile_id, lab_name, report_date, created_at
+            FROM reports
+            WHERE account_id = $1::uuid
+              AND profile_id = ANY($2::text[])
+              AND strpos({uri_col}, $3) > 0 {del_filter}
+            LIMIT 1
+            """,
+            account_id,
+            [p["profile_id"] for p in active_profiles],
+            f"/{sha256_hex[:16]}_",
+        )
+    if same_file:
+        return _duplicate_response(same_file, same_file["profile_id"], "SAME_FILE")
 
     # Allow 0-profile direct uploads: sanitize target_profile_id if no active profile matches
     clean_target_pid = (target_profile_id or "").strip() or None
@@ -1724,6 +1852,8 @@ async def upload_report(
     extracted_dt = _parse_report_date(
         report_date_override or result_dict.get("extracted_report_date")
     )
+    # OCR falls back to today when it cannot read a date, so today without an override is "unknown"
+    date_known = bool((report_date_override or "").strip()) or extracted_dt != date.today()
     extracted_obs = result_dict.get("extracted_observations") or []
 
     # Check if LangGraph paused for smart profile-resolution HITL confirmation
@@ -1804,6 +1934,7 @@ async def upload_report(
             "source_type": source_type,
             "lab_name": extracted_lab,
             "report_date": extracted_dt,
+            "date_known": date_known,
             "gcs_uri": stored_uri,
             "observations": extracted_obs,
         }
@@ -1817,6 +1948,12 @@ async def upload_report(
     # Auto-matched (100% match with uploading profile) — save directly with Source + Date dedup
     resolved_pid = result_dict.get("resolved_profile_id") or clean_target_pid or active_profiles[0]["profile_id"]
     async with pool.acquire() as conn:
+        duplicate = await _find_duplicate_report(
+            conn, profile_id=resolved_pid, uri=stored_uri, lab_name=extracted_lab,
+            report_date=extracted_dt, date_known=date_known,
+        )
+        if duplicate:
+            return duplicate
         async with conn.transaction():
             report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
                 conn,
@@ -1878,6 +2015,17 @@ async def confirm_profile_mapping(
     observations = (resumed.get("extracted_observations") if isinstance(resumed, dict) else None) or pending["observations"]
 
     async with pool.acquire() as conn:
+        duplicate = await _find_duplicate_report(
+            conn,
+            profile_id=payload.confirmed_profile_id,
+            uri=pending["gcs_uri"],
+            lab_name=pending["lab_name"],
+            report_date=pending["report_date"],
+            date_known=pending["date_known"],
+        )
+        if duplicate:
+            _PENDING_UPLOADS.pop(payload.thread_id, None)
+            return duplicate
         async with conn.transaction():
             report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
                 conn,
