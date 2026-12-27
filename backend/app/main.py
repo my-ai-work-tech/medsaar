@@ -1,5 +1,5 @@
 """
-MedSaar Clinical Vault — Complete FastAPI Backend (v15)
+MedSaar Clinical Vault — Complete FastAPI Backend (v18)
 =======================================================
 Target file path on Cloud Shell / Backend repo:
     backend/app/main.py
@@ -76,6 +76,41 @@ MANDATORY_DISCLAIMER = (
     "DISCLAIMER: AI-Generated Analytical Summary — Validate with a Verified Medical Practitioner. "
     "MedSaar does NOT diagnose diseases or recommend medications/dosages."
 )
+
+_DEFAULT_UI_PREFS: Dict[str, str] = {
+    "theme": "dark",
+    "font_family": "sans",
+    "font_size": "md",
+    "language": "en",
+}
+
+
+def _sanitize_ui_preferences(raw: Any) -> Dict[str, str]:
+    """Validates and normalizes per-profile UI display preferences (theme, font, size, language)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = {}
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "theme": src.get("theme") if src.get("theme") in {"dark", "light"} else _DEFAULT_UI_PREFS["theme"],
+        "font_family": (
+            src.get("font_family")
+            if src.get("font_family") in {"sans", "serif", "mono"}
+            else _DEFAULT_UI_PREFS["font_family"]
+        ),
+        "font_size": (
+            src.get("font_size")
+            if src.get("font_size") in {"sm", "md", "lg"}
+            else _DEFAULT_UI_PREFS["font_size"]
+        ),
+        "language": (
+            src.get("language")
+            if src.get("language") in {"en", "hi", "bn", "or", "ta"}
+            else _DEFAULT_UI_PREFS["language"]
+        ),
+    }
 
 # Canonical Biomarker Dictionary:
 # (Canonical Name, LOINC Code, Clinical Panel, Suggested Specialist, Aliases)
@@ -502,7 +537,16 @@ async def lifespan(_app: FastAPI):
         if asyncio.iscoroutine(res):
             await res
     try:
-        await _refresh_table_columns(_get_pool())
+        pool = _get_pool()
+        # Safe idempotent migration to store per-profile theme/font/language preferences
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS ui_preferences JSONB DEFAULT '{}'::jsonb"
+                )
+        except Exception as mig_exc:
+            logger.info("Skipping auto-migration for profiles.ui_preferences: %s", mig_exc)
+        await _refresh_table_columns(pool)
     except Exception as exc:
         logger.warning("Schema introspection skipped on startup: %s", exc)
     yield
@@ -549,6 +593,7 @@ class ProfileCreateRequest(BaseModel):
     gender: str = Field(default="other")
     abha_address: Optional[str] = Field(default=None, max_length=160)
     parental_consent_verified: bool = False
+    ui_preferences: Optional[Dict[str, Any]] = None
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -557,8 +602,7 @@ class ProfileUpdateRequest(BaseModel):
     gender: Optional[str] = None
     abha_address: Optional[str] = Field(default=None, max_length=160)
     parental_consent_verified: Optional[bool] = None
-
-
+    ui_preferences: Optional[Dict[str, Any]] = None
 class ConfirmProfileRequest(BaseModel):
     thread_id: str
     confirmed_profile_id: str
@@ -701,6 +745,7 @@ async def _fetch_account_profiles(
         else ("parental_consent" if "parental_consent" in pcols else "FALSE")
     )
     is_default_col = "is_default" if "is_default" in pcols else "FALSE"
+    prefs_col = "ui_preferences" if "ui_preferences" in pcols else "NULL::jsonb AS ui_preferences"
 
     del_select = "deleted_at, purge_after" if has_deleted else "NULL::timestamptz AS deleted_at, NULL::timestamptz AS purge_after"
     del_filter = "AND ($2::boolean = TRUE OR deleted_at IS NULL)" if has_deleted else ""
@@ -709,7 +754,7 @@ async def _fetch_account_profiles(
     sql = f"""
         SELECT profile_id, {name_col} AS raw_name, age, gender,
                {abha_col} AS raw_abha, {is_default_col} AS is_default,
-               {consent_col} AS parental_consent, {del_select}
+               {consent_col} AS parental_consent, {prefs_col}, {del_select}
         FROM profiles
         WHERE account_id = $1::uuid
           {del_filter}
@@ -720,6 +765,8 @@ async def _fetch_account_profiles(
     result = []
     for r in rows:
         age_val = int(r["age"]) if r["age"] is not None else 0
+        raw_prefs = r["ui_preferences"]
+        parsed_prefs = _sanitize_ui_preferences(raw_prefs) if raw_prefs else {}
         result.append(
             {
                 "profile_id": r["profile_id"],
@@ -730,6 +777,7 @@ async def _fetch_account_profiles(
                 "is_default": bool(r["is_default"]),
                 "is_minor": age_val < 18,
                 "parental_consent": bool(r["parental_consent"]),
+                "ui_preferences": parsed_prefs,
                 "deleted_at": r["deleted_at"].isoformat() if r["deleted_at"] else None,
                 "purge_after": r["purge_after"].isoformat() if r["purge_after"] else None,
             }
@@ -1042,7 +1090,17 @@ async def create_profile(
             cols.append("parental_consent")
             vals.append(payload.parental_consent_verified)
 
-        ph = [f"${i}::uuid" if c == "account_id" else f"${i}" for i, c in enumerate(cols, start=1)]
+        clean_prefs = _sanitize_ui_preferences(payload.ui_preferences) if payload.ui_preferences else dict(_DEFAULT_UI_PREFS)
+        if "ui_preferences" in pcols:
+            cols.append("ui_preferences")
+            vals.append(json.dumps(clean_prefs))
+
+        ph = [
+            f"${i}::uuid"
+            if c == "account_id"
+            else (f"${i}::jsonb" if c == "ui_preferences" else f"${i}")
+            for i, c in enumerate(cols, start=1)
+        ]
         await conn.execute(
             f"INSERT INTO profiles ({', '.join(cols)}) VALUES ({', '.join(ph)})",
             *vals,
@@ -1057,6 +1115,7 @@ async def create_profile(
         "is_default": is_default,
         "is_minor": payload.age < 18,
         "parental_consent": payload.parental_consent_verified,
+        "ui_preferences": clean_prefs,
     }
 
 
@@ -1103,8 +1162,15 @@ async def update_profile(
             vals.append(payload.parental_consent_verified)
             sets.append(f"parental_consent = ${len(vals)}")
 
+    clean_prefs = None
+    if payload.ui_preferences is not None:
+        clean_prefs = _sanitize_ui_preferences(payload.ui_preferences)
+        if "ui_preferences" in pcols:
+            vals.append(json.dumps(clean_prefs))
+            sets.append(f"ui_preferences = ${len(vals)}::jsonb")
+
     if not sets:
-        return {"status": "NO_CHANGES", "profile_id": profile_id}
+        return {"status": "NO_CHANGES", "profile_id": profile_id, "ui_preferences": clean_prefs}
 
     vals.extend([profile_id, account_id])
     pid_idx = len(vals) - 1
@@ -1124,7 +1190,7 @@ async def update_profile(
         if not res:
             raise HTTPException(status_code=404, detail="Profile not found.")
 
-    return {"status": "UPDATED", "profile_id": profile_id}
+    return {"status": "UPDATED", "profile_id": profile_id, "ui_preferences": clean_prefs}
 
 
 # ============================================================================

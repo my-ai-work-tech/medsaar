@@ -12,19 +12,24 @@ import {
   Edit3,
   FileText,
   FileUp,
+  Globe,
   HeartPulse,
   LogOut,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Sun,
   Trash2,
   TrendingDown,
   TrendingUp,
+  Type,
   UserPlus,
   Users,
   X,
@@ -58,6 +63,381 @@ const FIREBASE_SDK_VERSION = '10.14.1';
 const APP_BRAND_TITLE = 'MedSaar — Clinical Lab Report Vault & Longitudinal Biomarker Analyzer';
 const APP_META_DESCRIPTION =
   'MedSaar is a Zero-PII encrypted family health record vault and longitudinal lab report analyzer. Upload blood reports from any diagnostic lab or pull via ABDM/ABHA to track biomarker trends over time, flag recurring out-of-range values, and export physician-ready clinical PDFs.';
+
+const MANDATORY_DISCLAIMER =
+  'DISCLAIMER: AI-Generated Analytical Summary — Validate with a Verified Medical Practitioner. MedSaar does NOT diagnose diseases or recommend medications/dosages.';
+
+// ============================================================================
+// UI PREFERENCES: DARK/LIGHT THEME, FONT FAMILY/SIZE & MULTI-LANGUAGE SUPPORT
+// ============================================================================
+const DEFAULT_UI_PREFS = {
+  theme: 'dark', // Default to Dark Clinical Theme after login
+  font_family: 'sans', // sans | serif | mono
+  font_size: 'md', // sm | md | lg
+  language: 'en', // en | hi | bn | or | ta
+};
+
+const FONT_FAMILY_OPTIONS = [
+  { value: 'sans', label: 'Modern Sans', sample: 'Clean clinical readability', css: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' },
+  { value: 'serif', label: 'Editorial Serif', sample: 'Classic report typography', css: 'ui-serif, Georgia, Cambria, "Times New Roman", Times, serif' },
+  { value: 'mono', label: 'Clinical Mono', sample: 'Aligned numeric lab data', css: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' },
+];
+
+const FONT_SIZE_OPTIONS = [
+  { value: 'sm', label: 'Compact', scale: '0.94' },
+  { value: 'md', label: 'Standard', scale: '1' },
+  { value: 'lg', label: 'Large', scale: '1.08' },
+];
+
+const LANGUAGE_OPTIONS = [
+  { value: 'en', label: 'English', native: 'English' },
+  { value: 'hi', label: 'Hindi', native: 'हिन्दी' },
+  { value: 'bn', label: 'Bengali', native: 'বাংলা' },
+  { value: 'or', label: 'Odia', native: 'ଓଡ଼ିଆ' },
+  { value: 'ta', label: 'Tamil', native: 'தமிழ்' },
+];
+
+const I18N_STRINGS = {
+  en: {
+    headerSubtitle: 'Centralized Family Lab Vault • Longitudinal Biomarker Trends & Physician-Ready Doctor PDF Export',
+    sync: 'Sync',
+    doctorPdf: 'Doctor PDF',
+    signOut: 'Sign Out',
+    settings: 'Settings',
+    switchToLight: 'Light Mode',
+    switchToDark: 'Dark Mode',
+    familyProfiles: 'Family Profiles',
+    familyProfilesDesc: 'Select a profile to inspect deduplicated lab trends, upload a report directly to auto-create a profile, or restore soft-deleted profiles within 30 days.',
+    newProfile: 'New Profile',
+    editProfile: 'Edit Profile',
+    deleteProfile: 'Delete Profile',
+    restore: 'Restore',
+    tabTrends: 'Longitudinal Trends',
+    tabVault: 'Reports Vault',
+    tabUpload: 'Upload / Live ABHA Pull',
+    recurringTitle: 'Recurring Out-of-Range Parameters',
+    uploadFirstTitle: 'Upload Your First Lab Report (Auto-Creates Profile)',
+    uploadCardTitle: '1. Upload Scan / PDF / Partner Report',
+    abdmCardTitle: '2. ABDM / ABHA FHIR R4 Report Pull',
+    settingsTitle: 'Display & Profile Preferences',
+    settingsSubtitle: 'Customize theme, typography, and language. Saved directly to the active profile.',
+    themeLabel: 'Color Theme',
+    fontFamilyLabel: 'Font Style',
+    fontSizeLabel: 'Text Size',
+    languageLabel: 'Display Language',
+    savePrefs: 'Save Preferences',
+    cancel: 'Cancel',
+    disclaimer: MANDATORY_DISCLAIMER,
+  },
+  hi: {
+    headerSubtitle: 'केंद्रीकृत परिवार लैब वॉल्ट • दीर्घकालिक बायोमार्कर रुझान और डॉक्टर पीडीएफ रिपोर्ट',
+    sync: 'सिंक करें',
+    doctorPdf: 'डॉक्टर PDF',
+    signOut: 'लॉग आउट',
+    settings: 'सेटिंग्स',
+    switchToLight: 'लाइट मोड',
+    switchToDark: 'डार्क मोड',
+    familyProfiles: 'परिवार प्रोफ़ाइल',
+    familyProfilesDesc: 'लैब रुझान देखने के लिए प्रोफ़ाइल चुनें, नई प्रोफ़ाइल बनाने के लिए सीधे रिपोर्ट अपलोड करें, या 30 दिनों के भीतर हटाई गई प्रोफ़ाइल पुनर्स्थापित करें।',
+    newProfile: 'नई प्रोफ़ाइल',
+    editProfile: 'प्रोफ़ाइल संपादित करें',
+    deleteProfile: 'प्रोफ़ाइल हटाएं',
+    restore: 'पुनर्स्थापित करें',
+    tabTrends: 'दीर्घकालिक रुझान',
+    tabVault: 'रिपोर्ट वॉल्ट',
+    tabUpload: 'अपलोड / लाइव ABHA पुल',
+    recurringTitle: 'बार-बार सामान्य सीमा से बाहर पैरामीटर',
+    uploadFirstTitle: 'अपनी पहली लैब रिपोर्ट अपलोड करें (प्रोफ़ाइल स्वतः बनेगी)',
+    uploadCardTitle: '1. स्कैन / PDF / पार्टनर रिपोर्ट अपलोड करें',
+    abdmCardTitle: '2. ABDM / ABHA FHIR R4 रिपोर्ट पुल',
+    settingsTitle: 'डिस्प्ले और प्रोफ़ाइल प्राथमिकताएं',
+    settingsSubtitle: 'थीम, फ़ॉन्ट और भाषा बदलें। यह सक्रिय प्रोफ़ाइल में सहेजा जाएगा।',
+    themeLabel: 'रंग थीम',
+    fontFamilyLabel: 'फ़ॉन्ट शैली',
+    fontSizeLabel: 'टेक्स्ट का आकार',
+    languageLabel: 'भाषा',
+    savePrefs: 'प्राथमिकताएं सहेजें',
+    cancel: 'रद्द करें',
+    disclaimer: 'अस्वीकरण: AI-जनित विश्लेषणात्मक सारांश — किसी सत्यापित चिकित्सक से पुष्टि करें। MedSaar किसी बीमारी का निदान या दवा/खुराक की सलाह नहीं देता।',
+  },
+  bn: {
+    headerSubtitle: 'কেন্দ্রীভূত পারিবারিক ল্যাব ভল্ট • দীর্ঘমেয়াদী বায়োমার্কার প্রবণতা ও ডাক্তার PDF রিপোর্ট',
+    sync: 'সিঙ্ক',
+    doctorPdf: 'ডাক্তার PDF',
+    signOut: 'সাইন আউট',
+    settings: 'সেটিংস',
+    switchToLight: 'লাইট মোড',
+    switchToDark: 'ডার্ক মোড',
+    familyProfiles: 'পারিবারিক প্রোফাইল',
+    familyProfilesDesc: 'ল্যাব ট্রেন্ড দেখতে একটি প্রোফাইল নির্বাচন করুন, সরাসরি রিপোর্ট আপলোড করে প্রোফাইল তৈরি করুন বা ৩০ দিনের মধ্যে মুছে ফেলা প্রোফাইল পুনরুদ্ধার করুন।',
+    newProfile: 'নতুন প্রোফাইল',
+    editProfile: 'প্রোফাইল সম্পাদনা',
+    deleteProfile: 'প্রোফাইল মুছুন',
+    restore: 'পুনরুদ্ধার',
+    tabTrends: 'দীর্ঘমেয়াদী প্রবণতা',
+    tabVault: 'রিপোর্ট ভল্ট',
+    tabUpload: 'আপলোড / লাইভ ABHA পুল',
+    recurringTitle: 'বারবার স্বাভাবিক সীমার বাইরের প্যারামিটার',
+    uploadFirstTitle: 'আপনার প্রথম ল্যাব রিপোর্ট আপলোড করুন (প্রোফাইল স্বয়ংক্রিয় তৈরি হবে)',
+    uploadCardTitle: '১. স্ক্যান / PDF / পার্টনার রিপোর্ট আপলোড',
+    abdmCardTitle: '২. ABDM / ABHA FHIR R4 রিপোর্ট পুল',
+    settingsTitle: 'ডিসপ্লে ও প্রোফাইল পছন্দসমূহ',
+    settingsSubtitle: 'থিম, ফন্ট এবং ভাষা কাস্টমাইজ করুন। এটি সক্রিয় প্রোফাইলে সংরক্ষিত হবে।',
+    themeLabel: 'কালার থিম',
+    fontFamilyLabel: 'ফন্ট স্টাইল',
+    fontSizeLabel: 'টেক্সট সাইজ',
+    languageLabel: 'ভাষা',
+    savePrefs: 'পছন্দ সংরক্ষণ করুন',
+    cancel: 'বাতিল',
+    disclaimer: 'অস্বীকৃতি: AI-উৎপন্ন বিশ্লেষণাত্মক সারাংশ — যাচাইকৃত চিকিৎসকের সাথে যাচাই করুন। MedSaar কোনো রোগ নির্ণয় বা ওষুধের পরামর্শ দেয় না।',
+  },
+  or: {
+    headerSubtitle: 'କେନ୍ଦ୍ରୀକୃତ ପାରିବାରିକ ଲ୍ୟାବ୍ ଭଲ୍ଟ • ଦୀର୍ଘକାଳୀନ ବାୟୋମାର୍କର୍ ଧାରା ଏବଂ ଡାକ୍ତର PDF ରିପୋର୍ଟ',
+    sync: 'ସିଙ୍କ୍',
+    doctorPdf: 'ଡାକ୍ତର PDF',
+    signOut: 'ସାଇନ୍ ଆଉଟ୍',
+    settings: 'ସେଟିଂସ୍',
+    switchToLight: 'ଲାଇଟ୍ ମୋଡ୍',
+    switchToDark: 'ଡାର୍କ୍ ମୋଡ୍',
+    familyProfiles: 'ପାରିବାରିକ ପ୍ରୋଫାଇଲ୍',
+    familyProfilesDesc: 'ଲ୍ୟାବ୍ ଧାରା ଦେଖିବାକୁ ପ୍ରୋଫାଇଲ୍ ବାଛନ୍ତୁ, ସିଧାସଳଖ ରିପୋର୍ଟ ଅପଲୋଡ୍ କରି ପ୍ରୋଫାଇଲ୍ ତିଆରି କରନ୍ତୁ କିମ୍ବା ୩୦ ଦିନ ମଧ୍ୟରେ ପୁନରୁଦ୍ଧାର କରନ୍ତୁ।',
+    newProfile: 'ନୂତନ ପ୍ରୋଫାଇଲ୍',
+    editProfile: 'ସମ୍ପାଦନା',
+    deleteProfile: 'ବିଲୋପ କରନ୍ତୁ',
+    restore: 'ପୁନରୁଦ୍ଧାର',
+    tabTrends: 'ଦୀର୍ଘକାଳୀନ ଧାରା',
+    tabVault: 'ରିପୋର୍ଟ ଭଲ୍ଟ',
+    tabUpload: 'ଅପଲୋଡ୍ / ABHA ପୁଲ୍',
+    recurringTitle: 'ବାରମ୍ବାର ସୀମା ବାହାରେ ଥିବା ପାରାମିଟର୍',
+    uploadFirstTitle: 'ଆପଣଙ୍କର ପ୍ରଥମ ଲ୍ୟାବ୍ ରିପୋର୍ଟ ଅପଲୋଡ୍ କରନ୍ତୁ',
+    uploadCardTitle: '୧. ସ୍କାନ୍ / PDF / ପାର୍ଟନର୍ ରିପୋର୍ଟ ଅପଲୋଡ୍',
+    abdmCardTitle: '୨. ABDM / ABHA FHIR R4 ରିପୋର୍ଟ ପୁଲ୍',
+    settingsTitle: 'ଡିସପ୍ଲେ ଏବଂ ପ୍ରୋଫାଇଲ୍ ପସନ୍ଦ',
+    settingsSubtitle: 'ଥିମ୍, ଫଣ୍ଟ୍ ଏବଂ ଭାଷା ପରିବର୍ତ୍ତନ କରନ୍ତୁ। ଏହା ସକ୍ରିୟ ପ୍ରୋଫାଇଲରେ ସଂରକ୍ଷିତ ହେବ।',
+    themeLabel: 'ରଙ୍ଗ ଥିମ୍',
+    fontFamilyLabel: 'ଫଣ୍ଟ୍ ଶୈଳୀ',
+    fontSizeLabel: 'ଅକ୍ଷର ଆକାର',
+    languageLabel: 'ଭାଷା',
+    savePrefs: 'ପସନ୍ଦ ସଂରକ୍ଷଣ କରନ୍ତୁ',
+    cancel: 'ବାତିଲ୍',
+    disclaimer: 'ଅସ୍ୱୀକୃତି: AI-ନିର୍ମିତ ବିଶ୍ଳେଷଣାତ୍ମକ ସାରାଂଶ — ଜଣେ ପ୍ରମାଣିତ ଡାକ୍ତରଙ୍କ ସହ ଯାଞ୍ଚ କରନ୍ତୁ। MedSaar ରୋଗ ନିର୍ଣ୍ଣୟ କିମ୍ବା ଔଷଧ ପରାମର୍ଶ ଦିଏ ନାହିଁ।',
+  },
+  ta: {
+    headerSubtitle: 'மையப்படுத்தப்பட்ட குடும்ப ஆய்வக பெட்டகம் • நீண்டகால பயோமார்க்கர் போக்குகள் & மருத்துவர் PDF',
+    sync: 'ஒத்திசை',
+    doctorPdf: 'மருத்துவர் PDF',
+    signOut: 'வெளியேறு',
+    settings: 'அமைப்புகள்',
+    switchToLight: 'ஒளி பயன்முறை',
+    switchToDark: 'இருண்ட பயன்முறை',
+    familyProfiles: 'குடும்ப சுயவிவரங்கள்',
+    familyProfilesDesc: 'ஆய்வக போக்குகளைப் பார்க்க ஒரு சுயவிவரத்தைத் தேர்ந்தெடுக்கவும் அல்லது அறிக்கையை நேரடியாகப் பதிவேற்றவும்.',
+    newProfile: 'புதிய சுயவிவரம்',
+    editProfile: 'திருத்து',
+    deleteProfile: 'நீக்கு',
+    restore: 'மீட்டெடு',
+    tabTrends: 'நீண்டகால போக்குகள்',
+    tabVault: 'அறிக்கை பெட்டகம்',
+    tabUpload: 'பதிவேற்றம் / ABHA',
+    recurringTitle: 'தொடர்ந்து வரம்பிற்கு வெளியே உள்ள அளவுருக்கள்',
+    uploadFirstTitle: 'உங்கள் முதல் ஆய்வக அறிக்கையைப் பதிவேற்றவும்',
+    uploadCardTitle: '1. ஸ்கேன் / PDF / அறிக்கை பதிவேற்றம்',
+    abdmCardTitle: '2. ABDM / ABHA FHIR R4 அறிக்கை பெறுதல்',
+    settingsTitle: 'காட்சி & சுயவிவர விருப்பங்கள்',
+    settingsSubtitle: 'தீம், எழுத்துரு மற்றும் மொழியைத் தேர்வுசெய்து சுயவிவரத்தில் சேமிக்கவும்.',
+    themeLabel: 'வண்ண தீம்',
+    fontFamilyLabel: 'எழுத்துரு பாணி',
+    fontSizeLabel: 'எழுத்து அளவு',
+    languageLabel: 'மொழி',
+    savePrefs: 'விருப்பங்களை சேமி',
+    cancel: 'ரத்து செய்',
+    disclaimer: 'மறுப்பு: AI உருவாக்கிய பகுப்பாய்வு சுருக்கம் — சான்றளிக்கப்பட்ட மருத்துவரிடம் சரிபார்க்கவும். MedSaar நோய் கண்டறிதல் அல்லது மருந்து பரிந்துரை வழங்காது.',
+  },
+};
+
+const sanitizeUiPrefs = (raw) => {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    theme: src.theme === 'light' || src.theme === 'dark' ? src.theme : DEFAULT_UI_PREFS.theme,
+    font_family: ['sans', 'serif', 'mono'].includes(src.font_family)
+      ? src.font_family
+      : DEFAULT_UI_PREFS.font_family,
+    font_size: ['sm', 'md', 'lg'].includes(src.font_size)
+      ? src.font_size
+      : DEFAULT_UI_PREFS.font_size,
+    language: ['en', 'hi', 'bn', 'or', 'ta'].includes(src.language)
+      ? src.language
+      : DEFAULT_UI_PREFS.language,
+  };
+};
+
+const loadLocalUiPrefs = (profileId) => {
+  if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_UI_PREFS;
+  try {
+    const specific = profileId ? window.localStorage.getItem(`medsaar_prefs_${profileId}`) : null;
+    if (specific) return sanitizeUiPrefs(JSON.parse(specific));
+    const fallback = window.localStorage.getItem('medsaar_prefs_default');
+    if (fallback) return sanitizeUiPrefs(JSON.parse(fallback));
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_UI_PREFS;
+};
+
+const saveLocalUiPrefs = (profileId, prefs) => {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const clean = sanitizeUiPrefs(prefs);
+    const jsonStr = JSON.stringify(clean);
+    if (profileId) window.localStorage.setItem(`medsaar_prefs_${profileId}`, jsonStr);
+    window.localStorage.setItem('medsaar_prefs_default', jsonStr);
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+// Scoped Dark Clinical Theme & Font Scale Stylesheet
+const WORKSPACE_THEME_CSS = `
+  .medsaar-dark {
+    background-color: #0b1120 !important;
+    color: #f1f5f9 !important;
+    color-scheme: dark;
+  }
+  .medsaar-dark header {
+    background-color: rgba(15, 23, 42, 0.94) !important;
+    border-color: #1e293b !important;
+  }
+  .medsaar-dark .bg-white,
+  .medsaar-dark .bg-white\\/95 {
+    background-color: #111827 !important;
+  }
+  .medsaar-dark .bg-slate-50,
+  .medsaar-dark .bg-slate-50\\/70,
+  .medsaar-dark .hover\\:bg-slate-50:hover,
+  .medsaar-dark .hover\\:bg-slate-50\\/80:hover,
+  .medsaar-dark .hover\\:bg-slate-50\\/60:hover {
+    background-color: #0f172a !important;
+  }
+  .medsaar-dark .bg-slate-100,
+  .medsaar-dark .bg-slate-100\\/70,
+  .medsaar-dark .bg-slate-100\\/80,
+  .medsaar-dark .bg-slate-100\\/90,
+  .medsaar-dark .hover\\:bg-slate-100:hover {
+    background-color: #1e293b !important;
+  }
+  .medsaar-dark .bg-slate-200,
+  .medsaar-dark .bg-slate-200\\/80,
+  .medsaar-dark .hover\\:bg-slate-200:hover {
+    background-color: #334155 !important;
+  }
+  .medsaar-dark .border-slate-100,
+  .medsaar-dark .border-slate-200,
+  .medsaar-dark .border-slate-200\\/70,
+  .medsaar-dark .border-slate-200\\/80,
+  .medsaar-dark .border-slate-300,
+  .medsaar-dark .border-slate-400 {
+    border-color: #273449 !important;
+  }
+  .medsaar-dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+  .medsaar-dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #1e293b !important;
+  }
+  .medsaar-dark .text-slate-900,
+  .medsaar-dark .text-slate-800 {
+    color: #f8fafc !important;
+  }
+  .medsaar-dark .text-slate-700 {
+    color: #e2e8f0 !important;
+  }
+  .medsaar-dark .text-slate-600 {
+    color: #cbd5e1 !important;
+  }
+  .medsaar-dark .text-slate-500 {
+    color: #94a3b8 !important;
+  }
+  .medsaar-dark .text-slate-400 {
+    color: #64748b !important;
+  }
+  /* Clinical Tinted Surfaces in Dark Mode */
+  .medsaar-dark .bg-amber-50 {
+    background-color: rgba(120, 53, 15, 0.32) !important;
+    border-color: rgba(217, 119, 6, 0.45) !important;
+  }
+  .medsaar-dark .text-amber-950,
+  .medsaar-dark .text-amber-900 {
+    color: #fde68a !important;
+  }
+  .medsaar-dark .bg-blue-50,
+  .medsaar-dark .bg-blue-50\\/70,
+  .medsaar-dark .bg-blue-50\\/50,
+  .medsaar-dark .bg-blue-50\\/40 {
+    background-color: rgba(30, 58, 138, 0.3) !important;
+  }
+  .medsaar-dark .border-blue-200,
+  .medsaar-dark .border-blue-300 {
+    border-color: rgba(59, 130, 246, 0.4) !important;
+  }
+  .medsaar-dark .text-blue-950,
+  .medsaar-dark .text-blue-900,
+  .medsaar-dark .text-blue-800,
+  .medsaar-dark .text-blue-700 {
+    color: #93c5fd !important;
+  }
+  .medsaar-dark .bg-blue-100 {
+    background-color: rgba(37, 99, 235, 0.28) !important;
+  }
+  .medsaar-dark .bg-red-50,
+  .medsaar-dark .bg-red-50\\/40 {
+    background-color: rgba(127, 29, 29, 0.3) !important;
+  }
+  .medsaar-dark .border-red-100,
+  .medsaar-dark .border-red-200 {
+    border-color: rgba(239, 68, 68, 0.4) !important;
+  }
+  .medsaar-dark .text-red-950,
+  .medsaar-dark .text-red-900,
+  .medsaar-dark .text-red-800,
+  .medsaar-dark .text-red-700 {
+    color: #fca5a5 !important;
+  }
+  .medsaar-dark .bg-red-100 {
+    background-color: rgba(220, 38, 38, 0.28) !important;
+  }
+  .medsaar-dark .bg-emerald-50 {
+    background-color: rgba(6, 78, 59, 0.34) !important;
+  }
+  .medsaar-dark .border-emerald-200 {
+    border-color: rgba(16, 185, 129, 0.4) !important;
+  }
+  .medsaar-dark .text-emerald-950,
+  .medsaar-dark .text-emerald-900,
+  .medsaar-dark .text-emerald-800,
+  .medsaar-dark .text-emerald-700 {
+    color: #6ee7b7 !important;
+  }
+  .medsaar-dark .bg-emerald-100 {
+    background-color: rgba(16, 185, 129, 0.25) !important;
+  }
+  .medsaar-dark .bg-indigo-50 {
+    background-color: rgba(49, 46, 129, 0.35) !important;
+  }
+  .medsaar-dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  .medsaar-dark select {
+    background-color: #0f172a !important;
+    color: #f8fafc !important;
+    border-color: #334155 !important;
+  }
+  .medsaar-dark input::placeholder {
+    color: #64748b !important;
+  }
+  .medsaar-dark .bg-slate-900.text-white {
+    background-color: #2563eb !important;
+    color: #ffffff !important;
+  }
+  .medsaar-dark .bg-slate-900.text-white:hover {
+    background-color: #1d4ed8 !important;
+  }
+`;
 
 // ============================================================================
 // FIREBASE PHONE AUTH LOADER (ZERO EXTRA NPM DEPS — AUTO-DISCOVERS HOSTING CONFIG)
@@ -156,9 +536,6 @@ const SOURCE_OPTIONS = [
   { value: 'PARTNER_MEDIBUDDY', label: 'MediBuddy (Share-Sheet / PDF)' },
   { value: 'HOSPITAL_PORTAL', label: 'Hospital Portal Soft Copy' },
 ];
-
-const MANDATORY_DISCLAIMER =
-  'DISCLAIMER: AI-Generated Analytical Summary — Validate with a Verified Medical Practitioner. MedSaar does NOT diagnose diseases or recommend medications/dosages.';
 
 const SPECIALIST_MAP = {
   HbA1c: 'Endocrinologist / Diabetologist',
@@ -1045,7 +1422,7 @@ const SEED_REPORTS = [
 // ============================================================================
 // LIGHTWEIGHT SVG LONGITUDINAL TREND CHART (ZERO EXTERNAL CHART DEPS)
 // ============================================================================
-function TrendLineChart({ param }) {
+function TrendLineChart({ param, isDark = false }) {
   const history = param.history || [];
   if (history.length === 0) return null;
 
@@ -1075,6 +1452,20 @@ function TrendLineChart({ param }) {
   const refBandBottom = param.ref_low != null ? mapY(param.ref_low) : height - padB;
   const pathPoints = history.map((h, i) => `${mapX(i)},${mapY(h.value)}`).join(' ');
 
+  const bandFill = isDark ? '#064e3b' : '#dcfce7';
+  const bandOpacity = isDark ? '0.55' : '0.65';
+  const bandText = isDark ? '#6ee7b7' : '#15803d';
+  const gridStroke = isDark ? '#334155' : '#e2e8f0';
+  const axisText = isDark ? '#94a3b8' : '#64748b';
+  const lineStroke = isDark ? '#60a5fa' : '#2563eb';
+  const normalDot = isDark ? '#60a5fa' : '#2563eb';
+  const abnormalDot = isDark ? '#f87171' : '#dc2626';
+  const dotRing = isDark ? '#0f172a' : '#ffffff';
+  const normalValTxt = isDark ? '#93c5fd' : '#1e3a8a';
+  const abnormalValTxt = isDark ? '#fca5a5' : '#b91c1c';
+  const dateTxt = isDark ? '#cbd5e1' : '#475569';
+  const srcTxt = isDark ? '#64748b' : '#94a3b8';
+
   return (
     <div className="w-full overflow-x-auto">
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full max-w-full h-52 select-none">
@@ -1083,8 +1474,8 @@ function TrendLineChart({ param }) {
           y={Math.min(refBandTop, refBandBottom)}
           width={width - padL - padR}
           height={Math.max(4, Math.abs(refBandBottom - refBandTop))}
-          fill="#dcfce7"
-          opacity="0.65"
+          fill={bandFill}
+          opacity={bandOpacity}
           rx="4"
         />
         <text
@@ -1092,7 +1483,7 @@ function TrendLineChart({ param }) {
           y={Math.min(refBandTop, refBandBottom) + 12}
           textAnchor="end"
           fontSize="10"
-          fill="#15803d"
+          fill={bandText}
           fontWeight="600"
         >
           Allowable Range ({param.ref_low ?? '—'}–{param.ref_high ?? '—'} {param.unit})
@@ -1105,10 +1496,10 @@ function TrendLineChart({ param }) {
               y1={mapY(tick)}
               x2={width - padR}
               y2={mapY(tick)}
-              stroke="#e2e8f0"
+              stroke={gridStroke}
               strokeDasharray="3 3"
             />
-            <text x={padL - 8} y={mapY(tick) + 3} textAnchor="end" fontSize="10" fill="#64748b">
+            <text x={padL - 8} y={mapY(tick) + 3} textAnchor="end" fontSize="10" fill={axisText}>
               {tick.toFixed(1)}
             </text>
           </g>
@@ -1117,7 +1508,7 @@ function TrendLineChart({ param }) {
         {history.length > 1 && (
           <polyline
             fill="none"
-            stroke="#2563eb"
+            stroke={lineStroke}
             strokeWidth="2.5"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -1135,8 +1526,8 @@ function TrendLineChart({ param }) {
                 cx={cx}
                 cy={cy}
                 r={abnormal ? 6 : 5}
-                fill={abnormal ? '#dc2626' : '#2563eb'}
-                stroke="#ffffff"
+                fill={abnormal ? abnormalDot : normalDot}
+                stroke={dotRing}
                 strokeWidth="2"
               />
               <text
@@ -1145,14 +1536,14 @@ function TrendLineChart({ param }) {
                 textAnchor="middle"
                 fontSize="11"
                 fontWeight="700"
-                fill={abnormal ? '#b91c1c' : '#1e3a8a'}
+                fill={abnormal ? abnormalValTxt : normalValTxt}
               >
                 {h.value}
               </text>
-              <text x={cx} y={height - 14} textAnchor="middle" fontSize="10" fill="#475569">
+              <text x={cx} y={height - 14} textAnchor="middle" fontSize="10" fill={dateTxt}>
                 {formatShortDate(h.report_date)}
               </text>
-              <text x={cx} y={height - 3} textAnchor="middle" fontSize="9" fill="#94a3b8">
+              <text x={cx} y={height - 3} textAnchor="middle" fontSize="9" fill={srcTxt}>
                 {(h.source_name || '').slice(0, 14)}
               </text>
             </g>
@@ -1500,6 +1891,12 @@ export default function App() {
   const [abdmResult, setAbdmResult] = useState(null);
   const [abdmConsentState, setAbdmConsentState] = useState(null);
 
+  // User Display Preferences (Theme, Font Style/Size, Language) — Saved Per Profile
+  const [uiPrefs, setUiPrefs] = useState(() => loadLocalUiPrefs(null));
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsDraft, setSettingsDraft] = useState(() => loadLocalUiPrefs(null));
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
   const showToast = useCallback((message, tone = 'info') => {
     setToast({ message, tone });
     setTimeout(() => setToast(null), 5000);
@@ -1624,6 +2021,109 @@ export default function App() {
 
   const activeProfiles = useMemo(() => profiles.filter((p) => !p.deleted_at), [profiles]);
   const deletedProfiles = useMemo(() => profiles.filter((p) => Boolean(p.deleted_at)), [profiles]);
+
+  // Sync UI preferences whenever the active selected profile changes
+  useEffect(() => {
+    if (!selectedProfile) {
+      setUiPrefs(loadLocalUiPrefs(null));
+      return;
+    }
+    if (
+      selectedProfile.ui_preferences &&
+      typeof selectedProfile.ui_preferences === 'object' &&
+      Object.keys(selectedProfile.ui_preferences).length > 0
+    ) {
+      const merged = sanitizeUiPrefs(selectedProfile.ui_preferences);
+      setUiPrefs(merged);
+      saveLocalUiPrefs(selectedProfile.profile_id, merged);
+    } else {
+      setUiPrefs(loadLocalUiPrefs(selectedProfile.profile_id));
+    }
+  }, [selectedProfile]);
+
+  const isDark = uiPrefs.theme === 'dark';
+
+  const t = useCallback(
+    (key) => {
+      const dict = I18N_STRINGS[uiPrefs.language] || I18N_STRINGS.en;
+      return dict[key] || I18N_STRINGS.en[key] || key;
+    },
+    [uiPrefs.language]
+  );
+
+  const persistUiPreferences = useCallback(
+    async (rawNextPrefs, showFeedback = true) => {
+      const clean = sanitizeUiPrefs(rawNextPrefs);
+      const targetPid =
+        selectedProfile && !selectedProfile.deleted_at ? selectedProfile.profile_id : null;
+
+      setUiPrefs(clean);
+      saveLocalUiPrefs(targetPid, clean);
+
+      if (targetPid) {
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.profile_id === targetPid ? { ...p, ui_preferences: clean } : p
+          )
+        );
+      }
+
+      if (mode === 'LIVE' && token && targetPid) {
+        setSavingPrefs(true);
+        try {
+          const res = await fetch(`${API_BASE}/v1/profiles/${targetPid}`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ ui_preferences: clean }),
+          });
+          if (!res.ok && res.status !== 404 && res.status !== 405) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || `HTTP ${res.status}`);
+          }
+          if (showFeedback) {
+            showToast(
+              `Preferences saved to ${selectedProfile.full_name}'s profile.`,
+              'success'
+            );
+          }
+        } catch (err) {
+          showToast(
+            `Applied locally, but could not sync preferences to cloud: ${err.message}`,
+            'warning'
+          );
+        } finally {
+          setSavingPrefs(false);
+        }
+      } else if (showFeedback) {
+        showToast(
+          targetPid
+            ? `Preferences saved for ${selectedProfile.full_name}.`
+            : 'Preferences updated for this session.',
+          'success'
+        );
+      }
+    },
+    [mode, token, selectedProfile, showToast]
+  );
+
+  const handleQuickToggleTheme = () => {
+    const nextTheme = isDark ? 'light' : 'dark';
+    persistUiPreferences({ ...uiPrefs, theme: nextTheme }, false);
+  };
+
+  const openSettingsModal = () => {
+    setSettingsDraft(sanitizeUiPrefs(uiPrefs));
+    setSettingsModalOpen(true);
+  };
+
+  const handleSaveSettingsModal = async (e) => {
+    e.preventDefault();
+    await persistUiPreferences(settingsDraft, true);
+    setSettingsModalOpen(false);
+  };
 
   // Dynamically sync Browser Tab Title & Meta Description for real clinical clarity
   useEffect(() => {
@@ -1992,6 +2492,7 @@ export default function App() {
               gender: gender || 'other',
               abha_address: (abha_address || '').trim() || null,
               parental_consent_verified: Boolean(parental_consent),
+              ui_preferences: sanitizeUiPrefs(uiPrefs),
             }),
           });
           const data = await res.json().catch(() => ({}));
@@ -2010,6 +2511,7 @@ export default function App() {
           is_default: activeProfiles.length === 0,
           is_minor: numericAge < 18,
           parental_consent: Boolean(parental_consent),
+          ui_preferences: sanitizeUiPrefs(uiPrefs),
           deleted_at: null,
           purge_after: null,
         };
@@ -3075,9 +3577,7 @@ export default function App() {
         </div>
         <div>
           <h3 className="text-sm font-bold text-slate-900">
-            {isFirstProfileMode
-              ? 'Upload Your First Lab Report (Auto-Creates Profile)'
-              : '1. Upload Scan / PDF / Partner Report'}
+            {isFirstProfileMode ? t('uploadFirstTitle') : t('uploadCardTitle')}
           </h3>
           <p className="text-xs text-slate-500">
             {isFirstProfileMode ? (
@@ -3458,8 +3958,23 @@ export default function App() {
     setExpandedReportIds(next);
   };
 
+  const activeFontFamilyObj =
+    FONT_FAMILY_OPTIONS.find((f) => f.value === uiPrefs.font_family) || FONT_FAMILY_OPTIONS[0];
+  const activeFontSizeObj =
+    FONT_SIZE_OPTIONS.find((s) => s.value === uiPrefs.font_size) || FONT_SIZE_OPTIONS[1];
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
+    <div
+      className={`min-h-screen pb-16 transition-colors duration-200 ${
+        isDark ? 'medsaar-dark bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
+      }`}
+      style={{
+        fontFamily: activeFontFamilyObj.css,
+        zoom: activeFontSizeObj.scale,
+      }}
+    >
+      <style>{WORKSPACE_THEME_CSS}</style>
+
       <OrganUploadBusyOverlay
         visible={uploadBusy || hitlSubmitting}
         fileName={uploadFileName}
@@ -3519,14 +4034,41 @@ export default function App() {
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-500">
-                Centralized Family Lab Vault • Longitudinal Biomarker Trends &amp; Physician-Ready
-                Doctor PDF Export
-              </p>
+              <p className="text-[11px] text-slate-500">{t('headerSubtitle')}</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {/* Quick Dark / Light Theme Toggle */}
+            <button
+              type="button"
+              onClick={handleQuickToggleTheme}
+              title={isDark ? t('switchToLight') : t('switchToDark')}
+              aria-label={isDark ? t('switchToLight') : t('switchToDark')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-2.5 py-1.5 rounded-lg transition"
+            >
+              {isDark ? (
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-indigo-600" />
+              )}
+              <span className="hidden md:inline">
+                {isDark ? t('switchToLight') : t('switchToDark')}
+              </span>
+            </button>
+
+            {/* Preferences Settings Gear Icon (Theme, Font, Size, Language) */}
+            <button
+              type="button"
+              onClick={openSettingsModal}
+              title={t('settings')}
+              aria-label={t('settings')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-2.5 py-1.5 rounded-lg transition"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{t('settings')}</span>
+            </button>
+
             {mode === 'LIVE' && selectedProfile && (
               <button
                 type="button"
@@ -3535,7 +4077,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg transition disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`} />
-                Sync
+                {t('sync')}
               </button>
             )}
             {selectedProfile && !selectedProfile.deleted_at && (
@@ -3544,7 +4086,7 @@ export default function App() {
                 onClick={handleDoctorExport}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 px-3 py-1.5 rounded-lg transition"
               >
-                <Download className="w-3.5 h-3.5" /> Doctor PDF
+                <Download className="w-3.5 h-3.5" /> {t('doctorPdf')}
               </button>
             )}
             <button
@@ -3552,7 +4094,7 @@ export default function App() {
               onClick={handleLogout}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200 px-3 py-1.5 rounded-lg transition"
             >
-              <LogOut className="w-3.5 h-3.5" /> Sign Out
+              <LogOut className="w-3.5 h-3.5" /> {t('signOut')}
             </button>
           </div>
         </div>
@@ -3562,7 +4104,7 @@ export default function App() {
       <div className="bg-amber-50 border-b border-amber-200 px-4 py-2">
         <div className="max-w-7xl mx-auto flex items-center gap-2 text-[11px] font-medium text-amber-950">
           <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>{MANDATORY_DISCLAIMER}</span>
+          <span>{t('disclaimer')}</span>
         </div>
       </div>
 
@@ -3576,20 +4118,17 @@ export default function App() {
               <Users className="w-5 h-5 text-blue-600" />
               <div>
                 <h2 className="text-sm font-bold text-slate-900">
-                  Family Profiles ({activeProfiles.length} Active
+                  {t('familyProfiles')} ({activeProfiles.length} Active
                   {deletedProfiles.length ? ` • ${deletedProfiles.length} Soft-Deleted` : ''})
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Select a profile to inspect deduplicated lab trends, upload a report directly to
-                  auto-create a profile, or restore soft-deleted profiles within 30 days.
-                </p>
+                <p className="text-xs text-slate-500">{t('familyProfilesDesc')}</p>
               </div>
             </div>
             <button
               onClick={() => openCreateProfileModal(false)}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-3 py-1.5 rounded-lg transition"
             >
-              <Plus className="w-3.5 h-3.5" /> New Profile
+              <Plus className="w-3.5 h-3.5" /> {t('newProfile')}
             </button>
           </div>
 
@@ -3680,13 +4219,13 @@ export default function App() {
                             onClick={() => openEditProfileModal(prof)}
                             className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100/70 px-2 py-1 rounded-md transition"
                           >
-                            <Edit3 className="w-3 h-3" /> Edit Profile
+                            <Edit3 className="w-3 h-3" /> {t('editProfile')}
                           </button>
                           <button
                             onClick={() => setConfirmModal({ type: 'PROFILE', target: prof })}
                             className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 px-2 py-1 rounded-md transition"
                           >
-                            <Trash2 className="w-3 h-3" /> Delete Profile
+                            <Trash2 className="w-3 h-3" /> {t('deleteProfile')}
                           </button>
                         </>
                       ) : (
@@ -3698,7 +4237,7 @@ export default function App() {
                             onClick={() => handleRestoreProfile(prof.profile_id)}
                             className="inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-md transition"
                           >
-                            <RotateCcw className="w-3 h-3" /> Restore
+                            <RotateCcw className="w-3 h-3" /> {t('restore')}
                           </button>
                         </>
                       )}
@@ -3796,17 +4335,17 @@ export default function App() {
                 {[
                   {
                     id: 'ANALYTICS',
-                    label: `Longitudinal Trends (${analytics.parameters.length})`,
+                    label: `${t('tabTrends')} (${analytics.parameters.length})`,
                     icon: Activity,
                   },
                   {
                     id: 'REPORTS',
-                    label: `Reports Vault (${profileReports.filter((r) => !r.deleted_at).length}${
+                    label: `${t('tabVault')} (${profileReports.filter((r) => !r.deleted_at).length}${
                       deletedReportsCount ? ` + ${deletedReportsCount} Deleted` : ''
                     })`,
                     icon: FileText,
                   },
-                  { id: 'UPLOAD_ABDM', label: 'Upload / Live ABHA Pull', icon: FileUp },
+                  { id: 'UPLOAD_ABDM', label: t('tabUpload'), icon: FileUp },
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = activeTab === tab.id;
@@ -3848,7 +4387,7 @@ export default function App() {
                       <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
                       <div>
                         <h3 className="text-sm font-bold text-red-950">
-                          Recurring Out-of-Range Parameters ({analytics.persistentAlerts.length})
+                          {t('recurringTitle')} ({analytics.persistentAlerts.length})
                         </h3>
                         <p className="text-xs text-red-800">
                           Biomarkers with 2 or more outside-range readings across history
@@ -4000,7 +4539,7 @@ export default function App() {
                           </div>
                         </div>
 
-                        <TrendLineChart param={activeParam} />
+                        <TrendLineChart param={activeParam} isDark={isDark} />
 
                         <div className="overflow-x-auto rounded-xl border border-slate-200">
                           <table className="w-full text-xs text-left border-collapse">
@@ -4390,7 +4929,7 @@ export default function App() {
                       <Cloud className="w-5 h-5 text-emerald-600" />
                       <div>
                         <h3 className="text-sm font-bold text-slate-900">
-                          2. ABDM / ABHA FHIR R4 Report Pull
+                          {t('abdmCardTitle')}
                         </h3>
                         <p className="text-xs text-slate-500">
                           Pull standardized HL7 FHIR R4 DiagnosticReports with Fidelius ECDH
@@ -5171,6 +5710,180 @@ export default function App() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* MODAL 4: DISPLAY & PROFILE PREFERENCES (THEME, FONT, LANGUAGE)     */}
+      {/* ================================================================== */}
+      {settingsModalOpen && (
+        <div
+          onClick={() => !savingPrefs && setSettingsModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSaveSettingsModal}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden text-xs"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                  <Settings className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">{t('settingsTitle')}</h3>
+                  <p className="text-[11px] text-slate-500">{t('settingsSubtitle')}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingPrefs}
+                onClick={() => setSettingsModalOpen(false)}
+                aria-label="Close preferences"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {selectedProfile && !selectedProfile.deleted_at && (
+                <div className="rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-[11px] text-blue-900 flex items-center justify-between">
+                  <span>Saving preferences to profile:</span>
+                  <strong className="font-semibold">{selectedProfile.full_name}</strong>
+                </div>
+              )}
+
+              {/* 1. Theme Selector */}
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-1.5 font-semibold text-slate-600">
+                  {settingsDraft.theme === 'dark' ? (
+                    <Moon className="w-3.5 h-3.5 text-indigo-500" />
+                  ) : (
+                    <Sun className="w-3.5 h-3.5 text-amber-500" />
+                  )}
+                  {t('themeLabel')}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { value: 'dark', label: 'Dark Clinical', desc: 'Low-glare dark workspace', Icon: Moon },
+                    { value: 'light', label: 'Light Clinical', desc: 'Bright daytime contrast', Icon: Sun },
+                  ].map(({ value, label, desc, Icon }) => {
+                    const active = settingsDraft.theme === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setSettingsDraft((d) => ({ ...d, theme: value }))}
+                        className={`p-3 rounded-xl border text-left transition ${
+                          active
+                            ? 'bg-blue-50 border-blue-500 ring-1 ring-blue-500/30'
+                            : 'bg-slate-50 border-slate-200 hover:border-blue-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                          <Icon className="w-3.5 h-3.5" />
+                          {label}
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">{desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Font Style Selector */}
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-1.5 font-semibold text-slate-600">
+                  <Type className="w-3.5 h-3.5 text-blue-500" />
+                  {t('fontFamilyLabel')}
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {FONT_FAMILY_OPTIONS.map((opt) => {
+                    const active = settingsDraft.font_family === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setSettingsDraft((d) => ({ ...d, font_family: opt.value }))}
+                        style={{ fontFamily: opt.css }}
+                        className={`p-2.5 rounded-xl border text-center transition ${
+                          active
+                            ? 'bg-blue-50 border-blue-500 ring-1 ring-blue-500/30 font-bold text-slate-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-300'
+                        }`}
+                      >
+                        <div className="text-sm font-bold">Aa</div>
+                        <div className="text-[10px] mt-0.5">{opt.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Font Size Selector */}
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-600">{t('fontSizeLabel')}</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {FONT_SIZE_OPTIONS.map((opt) => {
+                    const active = settingsDraft.font_size === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setSettingsDraft((d) => ({ ...d, font_size: opt.value }))}
+                        className={`py-2 px-3 rounded-xl border font-semibold transition ${
+                          active
+                            ? 'bg-blue-50 border-blue-500 text-blue-700 ring-1 ring-blue-500/30'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-blue-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. Language Selector */}
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-1.5 font-semibold text-slate-600">
+                  <Globe className="w-3.5 h-3.5 text-emerald-500" />
+                  {t('languageLabel')}
+                </label>
+                <select
+                  value={settingsDraft.language}
+                  onChange={(e) => setSettingsDraft((d) => ({ ...d, language: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                >
+                  {LANGUAGE_OPTIONS.map((lang) => (
+                    <option key={lang.value} value={lang.value}>
+                      {lang.native} ({lang.label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={savingPrefs}
+                  onClick={() => setSettingsModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPrefs}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold"
+                >
+                  {savingPrefs ? 'Saving...' : t('savePrefs')}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>
