@@ -48,15 +48,21 @@ const getRuntimeApiBase = () => {
   return '';
 };
 
-const isDeployedHost = () => {
-  if (typeof window === 'undefined' || !window.location) return false;
-  const host = window.location.hostname || '';
-  return host.endsWith('.web.app') || host.endsWith('.firebaseapp.com');
-};
-
 const ENV_API_BASE = getRuntimeApiBase();
 const API_BASE = ENV_API_BASE || '/api';
-const DEFAULT_MODE = ENV_API_BASE || isDeployedHost() ? 'LIVE' : 'DEMO';
+const DEFAULT_MODE = 'LIVE';
+
+// Admin password that unlocks Interactive Demo mode (override at runtime or build time).
+// Note: this is a UI gate only. Anything shipped to the browser can be read by users.
+const getDemoAdminPassword = () => {
+  if (typeof window !== 'undefined' && window.__MEDSAAR_DEMO_PASSWORD__) {
+    return window.__MEDSAAR_DEMO_PASSWORD__;
+  }
+  if (typeof process !== 'undefined' && process.env && process.env.VITE_DEMO_ADMIN_PASSWORD) {
+    return process.env.VITE_DEMO_ADMIN_PASSWORD;
+  }
+  return 'Satya123#';
+};
 const SOFT_DELETE_DAYS = 30;
 const FIREBASE_SDK_VERSION = '10.14.1';
 
@@ -1838,6 +1844,8 @@ export default function App() {
   const [resendCooldown, setResendCooldown] = useState(0);
   const [otpSent, setOtpSent] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [demoGateOpen, setDemoGateOpen] = useState(false);
+  const [demoPassword, setDemoPassword] = useState('');
 
   const recaptchaContainerRef = useRef(null);
   const recaptchaVerifierRef = useRef(null);
@@ -2224,6 +2232,54 @@ export default function App() {
   // ============================================================================
   // AUTH HANDLERS (FIREBASE PHONE AUTH IN LIVE MODE + DEMO MODE FALLBACK)
   // ============================================================================
+  // Single place for switching between Live API and Interactive Demo
+  const switchMode = (next) => {
+    const isLive = next === 'LIVE';
+    resetRecaptcha();
+    firebaseConfirmRef.current = null;
+    setMode(next);
+    setOtpSent(false);
+    setAuthError('');
+    setDevOtpHint('');
+    setOtpNotice('');
+    setResendCooldown(0);
+    setOtp(isLive ? '' : '123456');
+    setUploadSourceName(isLive ? '' : 'Dr. Lal PathLabs');
+    setUploadReportDate(isLive ? '' : getTodayYmd());
+    setAbdmMode(isLive ? 'LIVE_V3' : 'SANDBOX');
+    // Never carry demo records into a live session (or the reverse)
+    setProfiles(isLive ? [] : SEED_PROFILES);
+    setReports(isLive ? [] : SEED_REPORTS);
+    setSelectedProfileId(isLive ? null : SEED_PROFILES[0].profile_id);
+    setLiveAnalyticsByProfile({});
+  };
+
+  const closeDemoGate = () => {
+    setDemoGateOpen(false);
+    setDemoPassword('');
+  };
+
+  const handleModeButtonClick = () => {
+    if (mode === 'DEMO') {
+      switchMode('LIVE');
+      return;
+    }
+    setAuthError('');
+    setDemoPassword('');
+    setDemoGateOpen(true);
+  };
+
+  const handleDemoPasswordSubmit = (e) => {
+    e.preventDefault();
+    const isCorrect = demoPassword === getDemoAdminPassword();
+    closeDemoGate();
+    if (isCorrect) {
+      switchMode('DEMO');
+    } else {
+      setAuthError('Incorrect admin password. You are still in Live API mode.');
+    }
+  };
+
   const handleSendOtp = async () => {
     setAuthError('');
     setDevOtpHint('');
@@ -2413,6 +2469,7 @@ export default function App() {
     setHitlModal(null);
     setProfileModal(null);
     setConfirmModal(null);
+    if (mode === 'DEMO') switchMode('LIVE');
   };
 
   // ============================================================================
@@ -3794,20 +3851,8 @@ export default function App() {
                 </div>
               </div>
               <button
-                onClick={() => {
-                  const next = mode === 'DEMO' ? 'LIVE' : 'DEMO';
-                  resetRecaptcha();
-                  firebaseConfirmRef.current = null;
-                  setMode(next);
-                  setOtpSent(false);
-                  setAuthError('');
-                  setDevOtpHint('');
-                  setOtpNotice('');
-                  setResendCooldown(0);
-                  setOtp(next === 'LIVE' ? '' : '123456');
-                  setUploadSourceName(next === 'LIVE' ? '' : 'Dr. Lal PathLabs');
-                  setUploadReportDate(next === 'LIVE' ? '' : getTodayYmd());
-                }}
+                type="button"
+                onClick={handleModeButtonClick}
                 className="text-xs bg-blue-800 hover:bg-blue-900 px-2.5 py-1 rounded-full border border-blue-500 font-medium shrink-0"
               >
                 {mode === 'DEMO' ? 'Mode: Interactive Demo' : 'Mode: Live API'}
@@ -3915,6 +3960,73 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {demoGateOpen && (
+          <div
+            onClick={closeDemoGate}
+            onKeyDown={(e) => e.key === 'Escape' && closeDemoGate()}
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <form
+              onSubmit={handleDemoPasswordSubmit}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="demo-gate-title"
+              className="bg-white rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200 p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Shield className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+                  <div>
+                    <h2 id="demo-gate-title" className="text-sm font-bold text-slate-900">
+                      Admin Password Required
+                    </h2>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Enter the admin password to open Interactive Demo mode.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeDemoGate}
+                  aria-label="Close and stay in Live mode"
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <input
+                type="password"
+                autoFocus
+                autoComplete="off"
+                value={demoPassword}
+                onChange={(e) => setDemoPassword(e.target.value)}
+                placeholder="Admin password"
+                aria-label="Admin password"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={closeDemoGate}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Stay in Live Mode
+                </button>
+                <button
+                  type="submit"
+                  disabled={!demoPassword}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold"
+                >
+                  Unlock Demo
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </div>
     );
   }

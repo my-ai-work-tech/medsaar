@@ -1,5 +1,5 @@
 """
-MedSaar Clinical Vault — Complete FastAPI Backend (v18)
+MedSaar Clinical Vault — Complete FastAPI Backend (v19)
 =======================================================
 Target file path on Cloud Shell / Backend repo:
     backend/app/main.py
@@ -83,6 +83,211 @@ _DEFAULT_UI_PREFS: Dict[str, str] = {
     "font_size": "md",
     "language": "en",
 }
+
+_RELATIONSHIP_LABELS: Dict[str, str] = {
+    "main": "Main Profile (Self)",
+    "spouse": "Spouse",
+    "father": "Father",
+    "mother": "Mother",
+    "father_in_law": "Father-in-law",
+    "mother_in_law": "Mother-in-law",
+    "son": "Son",
+    "daughter": "Daughter",
+    "brother": "Brother",
+    "sister": "Sister",
+}
+
+_UNIQUE_RELATIONSHIPS: Set[str] = {
+    "main",
+    "spouse",
+    "father",
+    "mother",
+    "father_in_law",
+    "mother_in_law",
+}
+_MALE_ONLY_RELATIONSHIPS: Set[str] = {"father", "father_in_law", "son", "brother"}
+_FEMALE_ONLY_RELATIONSHIPS: Set[str] = {"mother", "mother_in_law", "daughter", "sister"}
+_OLDER_THAN_MAIN_RELATIONSHIPS: Set[str] = {"father", "mother", "father_in_law", "mother_in_law"}
+_YOUNGER_THAN_MAIN_RELATIONSHIPS: Set[str] = {"son", "daughter"}
+
+
+def _normalize_relationship(raw: Optional[str]) -> str:
+    val = re.sub(r"[\s\-]+", "_", (raw or "").strip().lower())
+    return val if val in _RELATIONSHIP_LABELS else ""
+
+
+def _effective_relationship(prof: Dict[str, Any], active_profiles: List[Dict[str, Any]]) -> str:
+    rel = _normalize_relationship(prof.get("relationship"))
+    if rel:
+        return rel
+    if prof.get("is_default"):
+        return "main"
+    if active_profiles and active_profiles[0].get("profile_id") == prof.get("profile_id"):
+        if not any(
+            _normalize_relationship(p.get("relationship")) == "main" or p.get("is_default")
+            for p in active_profiles
+        ):
+            return "main"
+    return ""
+
+
+def _validate_family_relationships(
+    existing_active_profiles: List[Dict[str, Any]],
+    *,
+    editing_profile_id: Optional[str],
+    candidate_name: str,
+    candidate_age: int,
+    candidate_gender: str,
+    candidate_relationship: str,
+    previous_main_new_relationship: Optional[str] = None,
+) -> Tuple[str, Optional[str], Optional[str]]:
+    """
+    Validates relationship uniqueness, gender alignment, and age hierarchy across
+    ALL active profiles on the account before persisting.
+
+    Returns:
+        (normalized_relationship, old_main_profile_id_to_reassign, normalized_old_main_new_rel)
+    Raises HTTPException(400) on any rule violation.
+    """
+    other_active = [p for p in existing_active_profiles if p["profile_id"] != editing_profile_id]
+    current_main = next(
+        (p for p in other_active if _effective_relationship(p, existing_active_profiles) == "main"),
+        None,
+    )
+
+    rel = _normalize_relationship(candidate_relationship)
+    if not rel:
+        if len(other_active) == 0:
+            rel = "main"
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Please specify a valid relationship: main, spouse, father, mother, "
+                    "father_in_law, mother_in_law, son, daughter, brother, or sister."
+                ),
+            )
+
+    if len(other_active) == 0 and rel != "main":
+        raise HTTPException(
+            status_code=400,
+            detail="The first active profile on your account must be marked as the Main Profile.",
+        )
+
+    was_editing_main = bool(editing_profile_id) and any(
+        p["profile_id"] == editing_profile_id
+        and _effective_relationship(p, existing_active_profiles) == "main"
+        for p in existing_active_profiles
+    )
+    if was_editing_main and rel != "main":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "One profile must remain the Main Profile. To change this profile's relationship, "
+                "edit another family member and promote them to Main Profile first."
+            ),
+        )
+
+    old_main_id: Optional[str] = None
+    old_main_new_rel: Optional[str] = None
+
+    simulated: List[Dict[str, Any]] = []
+    for p in other_active:
+        eff_rel = _effective_relationship(p, existing_active_profiles)
+        if rel == "main" and current_main and p["profile_id"] == current_main["profile_id"]:
+            reassign = _normalize_relationship(previous_main_new_relationship)
+            if not reassign or reassign == "main":
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Only one Main Profile is allowed. Provide previous_main_new_relationship "
+                        f"to reassign {current_main['full_name']}."
+                    ),
+                )
+            eff_rel = reassign
+            old_main_id = current_main["profile_id"]
+            old_main_new_rel = reassign
+
+        simulated.append(
+            {
+                "profile_id": p["profile_id"],
+                "full_name": p["full_name"],
+                "age": int(p["age"]),
+                "gender": (p.get("gender") or "other").lower(),
+                "relationship": eff_rel,
+            }
+        )
+
+    simulated.append(
+        {
+            "profile_id": editing_profile_id or "__NEW__",
+            "full_name": candidate_name,
+            "age": int(candidate_age),
+            "gender": (candidate_gender or "other").lower(),
+            "relationship": rel,
+        }
+    )
+
+    mains = [p for p in simulated if p["relationship"] == "main"]
+    if len(mains) != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Exactly one active profile must be marked as the Main Profile.",
+        )
+    main_prof = mains[0]
+
+    seen_unique: Dict[str, Dict[str, Any]] = {}
+    for p in simulated:
+        r_key = p["relationship"]
+        if not r_key:
+            continue
+        if r_key in _UNIQUE_RELATIONSHIPS:
+            if r_key in seen_unique:
+                lbl = _RELATIONSHIP_LABELS[r_key]
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Only one profile can be marked as {lbl}. '{seen_unique[r_key]['full_name']}' is already marked as {lbl}.",
+                )
+            seen_unique[r_key] = p
+
+    for p in simulated:
+        r_key = p["relationship"]
+        if not r_key:
+            continue
+        lbl = _RELATIONSHIP_LABELS[r_key]
+
+        if r_key in _MALE_ONLY_RELATIONSHIPS and p["gender"] != "male":
+            raise HTTPException(
+                status_code=400,
+                detail=f"{p['full_name']} is marked as {lbl}, so gender must be Male.",
+            )
+        if r_key in _FEMALE_ONLY_RELATIONSHIPS and p["gender"] != "female":
+            raise HTTPException(
+                status_code=400,
+                detail=f"{p['full_name']} is marked as {lbl}, so gender must be Female.",
+            )
+
+        if p["profile_id"] == main_prof["profile_id"]:
+            continue
+
+        if r_key in _OLDER_THAN_MAIN_RELATIONSHIPS and not (p["age"] > main_prof["age"]):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{p['full_name']} ({lbl}, age {p['age']}) must be older than "
+                    f"Main Profile {main_prof['full_name']} (age {main_prof['age']})."
+                ),
+            )
+        if r_key in _YOUNGER_THAN_MAIN_RELATIONSHIPS and not (p["age"] < main_prof["age"]):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{p['full_name']} ({lbl}, age {p['age']}) must be younger than "
+                    f"Main Profile {main_prof['full_name']} (age {main_prof['age']})."
+                ),
+            )
+
+    return rel, old_main_id, old_main_new_rel
 
 
 def _sanitize_ui_preferences(raw: Any) -> Dict[str, str]:
@@ -528,6 +733,15 @@ async def _refresh_table_columns(pool: asyncpg.Pool) -> None:
     logger.info("Introspected public tables: %s", {k: len(v) for k, v in _TABLE_COLUMNS.items()})
 
 
+async def _ensure_table_columns(pool: asyncpg.Pool) -> None:
+    """Lazily populates schema column metadata if startup introspection was skipped."""
+    if not _TABLE_COLUMNS:
+        try:
+            await _refresh_table_columns(pool)
+        except Exception as exc:
+            logger.warning("Lazy schema introspection failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_fn = getattr(db_mod, "init_pool", None) or getattr(db_mod, "init_db_pool", None)
@@ -538,14 +752,20 @@ async def lifespan(_app: FastAPI):
             await res
     try:
         pool = _get_pool()
-        # Safe idempotent migration to store per-profile theme/font/language preferences
+        # Safe idempotent migrations for per-profile UI preferences and family relationships
         try:
             async with pool.acquire() as conn:
                 await conn.execute(
                     "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS ui_preferences JSONB DEFAULT '{}'::jsonb"
                 )
+                await conn.execute(
+                    "ALTER TABLE profiles ADD COLUMN IF NOT EXISTS relationship VARCHAR(32)"
+                )
+                await conn.execute(
+                    "UPDATE profiles SET relationship = 'main' WHERE relationship IS NULL AND is_default = TRUE"
+                )
         except Exception as mig_exc:
-            logger.info("Skipping auto-migration for profiles.ui_preferences: %s", mig_exc)
+            logger.info("Skipping auto-migration for profiles columns: %s", mig_exc)
         await _refresh_table_columns(pool)
     except Exception as exc:
         logger.warning("Schema introspection skipped on startup: %s", exc)
@@ -592,6 +812,8 @@ class ProfileCreateRequest(BaseModel):
     age: int = Field(..., ge=0, le=120)
     gender: str = Field(default="other")
     abha_address: Optional[str] = Field(default=None, max_length=160)
+    relationship: Optional[str] = Field(default=None, max_length=32)
+    previous_main_new_relationship: Optional[str] = Field(default=None, max_length=32)
     parental_consent_verified: bool = False
     ui_preferences: Optional[Dict[str, Any]] = None
 
@@ -601,8 +823,12 @@ class ProfileUpdateRequest(BaseModel):
     age: Optional[int] = Field(default=None, ge=0, le=120)
     gender: Optional[str] = None
     abha_address: Optional[str] = Field(default=None, max_length=160)
+    relationship: Optional[str] = Field(default=None, max_length=32)
+    previous_main_new_relationship: Optional[str] = Field(default=None, max_length=32)
     parental_consent_verified: Optional[bool] = None
     ui_preferences: Optional[Dict[str, Any]] = None
+
+
 class ConfirmProfileRequest(BaseModel):
     thread_id: str
     confirmed_profile_id: str
@@ -745,16 +971,28 @@ async def _fetch_account_profiles(
         else ("parental_consent" if "parental_consent" in pcols else "FALSE")
     )
     is_default_col = "is_default" if "is_default" in pcols else "FALSE"
+    rel_col = "relationship" if "relationship" in pcols else "NULL::varchar AS relationship"
     prefs_col = "ui_preferences" if "ui_preferences" in pcols else "NULL::jsonb AS ui_preferences"
 
     del_select = "deleted_at, purge_after" if has_deleted else "NULL::timestamptz AS deleted_at, NULL::timestamptz AS purge_after"
     del_filter = "AND ($2::boolean = TRUE OR deleted_at IS NULL)" if has_deleted else ""
-    order_clause = "ORDER BY (deleted_at IS NOT NULL), created_at ASC" if has_deleted else "ORDER BY created_at ASC"
+    main_first_expr = (
+        "(COALESCE(relationship, '') = 'main' OR COALESCE(is_default, FALSE)) DESC"
+        if ("relationship" in pcols and "is_default" in pcols)
+        else ("COALESCE(is_default, FALSE) DESC" if "is_default" in pcols else "")
+    )
+    order_parts: List[str] = []
+    if has_deleted:
+        order_parts.append("(deleted_at IS NOT NULL)")
+    if main_first_expr:
+        order_parts.append(main_first_expr)
+    order_parts.append("created_at ASC")
+    order_clause = "ORDER BY " + ", ".join(order_parts)
 
     sql = f"""
         SELECT profile_id, {name_col} AS raw_name, age, gender,
                {abha_col} AS raw_abha, {is_default_col} AS is_default,
-               {consent_col} AS parental_consent, {prefs_col}, {del_select}
+               {rel_col}, {consent_col} AS parental_consent, {prefs_col}, {del_select}
         FROM profiles
         WHERE account_id = $1::uuid
           {del_filter}
@@ -767,6 +1005,7 @@ async def _fetch_account_profiles(
         age_val = int(r["age"]) if r["age"] is not None else 0
         raw_prefs = r["ui_preferences"]
         parsed_prefs = _sanitize_ui_preferences(raw_prefs) if raw_prefs else {}
+        eff_rel = _normalize_relationship(r["relationship"]) or ("main" if bool(r["is_default"]) else "")
         result.append(
             {
                 "profile_id": r["profile_id"],
@@ -774,7 +1013,8 @@ async def _fetch_account_profiles(
                 "age": age_val,
                 "gender": (r["gender"] or "other").lower(),
                 "abha_address": _decrypt_bytes(r["raw_abha"]) or "",
-                "is_default": bool(r["is_default"]),
+                "is_default": bool(r["is_default"]) or eff_rel == "main",
+                "relationship": eff_rel,
                 "is_minor": age_val < 18,
                 "parental_consent": bool(r["parental_consent"]),
                 "ui_preferences": parsed_prefs,
@@ -976,6 +1216,7 @@ async def firebase_phone_login(payload: FirebaseLoginRequest):
     phone_number = str(claims["phone_number"]).strip()
 
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         account_id = await _get_or_create_account(conn, phone_number)
         profiles = await _fetch_account_profiles(conn, account_id, include_deleted=True)
@@ -1039,6 +1280,7 @@ async def list_profiles(
     account_id: str = Depends(sec_mod.get_current_account_id),
 ):
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         profiles = await _fetch_account_profiles(conn, account_id, include_deleted=include_deleted)
     return {"profiles": profiles}
@@ -1061,13 +1303,24 @@ async def create_profile(
         gender = "other"
 
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     pcols = _TABLE_COLUMNS.get("profiles", set())
     name_col = "full_name_enc" if "full_name_enc" in pcols else "full_name"
     name_val = _encrypt_bytes(payload.full_name.strip()) if name_col == "full_name_enc" else payload.full_name.strip()
 
     async with pool.acquire() as conn:
         existing_active = await _fetch_account_profiles(conn, account_id, include_deleted=False)
-        is_default = len(existing_active) == 0
+        rel_input = payload.relationship or ("main" if len(existing_active) == 0 else "")
+        validated_rel, old_main_id, old_main_new_rel = _validate_family_relationships(
+            existing_active,
+            editing_profile_id=None,
+            candidate_name=payload.full_name.strip(),
+            candidate_age=payload.age,
+            candidate_gender=gender,
+            candidate_relationship=rel_input,
+            previous_main_new_relationship=payload.previous_main_new_relationship,
+        )
+        is_default = validated_rel == "main"
 
         cols = ["profile_id", "account_id", name_col, "age", "gender"]
         vals: List[Any] = [profile_id, account_id, name_val, payload.age, gender]
@@ -1082,6 +1335,10 @@ async def create_profile(
         if "is_default" in pcols:
             cols.append("is_default")
             vals.append(is_default)
+
+        if "relationship" in pcols:
+            cols.append("relationship")
+            vals.append(validated_rel)
 
         if "parental_consent_verified" in pcols:
             cols.append("parental_consent_verified")
@@ -1101,10 +1358,28 @@ async def create_profile(
             else (f"${i}::jsonb" if c == "ui_preferences" else f"${i}")
             for i, c in enumerate(cols, start=1)
         ]
-        await conn.execute(
-            f"INSERT INTO profiles ({', '.join(cols)}) VALUES ({', '.join(ph)})",
-            *vals,
-        )
+
+        async with conn.transaction():
+            if old_main_id and old_main_new_rel:
+                reassign_sets = []
+                reassign_vals: List[Any] = []
+                if "is_default" in pcols:
+                    reassign_vals.append(False)
+                    reassign_sets.append(f"is_default = ${len(reassign_vals)}")
+                if "relationship" in pcols:
+                    reassign_vals.append(old_main_new_rel)
+                    reassign_sets.append(f"relationship = ${len(reassign_vals)}")
+                if reassign_sets:
+                    reassign_vals.extend([old_main_id, account_id])
+                    await conn.execute(
+                        f"UPDATE profiles SET {', '.join(reassign_sets)} WHERE profile_id = ${len(reassign_vals)-1} AND account_id = ${len(reassign_vals)}::uuid",
+                        *reassign_vals,
+                    )
+
+            await conn.execute(
+                f"INSERT INTO profiles ({', '.join(cols)}) VALUES ({', '.join(ph)})",
+                *vals,
+            )
 
     return {
         "profile_id": profile_id,
@@ -1113,6 +1388,7 @@ async def create_profile(
         "gender": gender,
         "abha_address": (payload.abha_address or "").strip(),
         "is_default": is_default,
+        "relationship": validated_rel,
         "is_minor": payload.age < 18,
         "parental_consent": payload.parental_consent_verified,
         "ui_preferences": clean_prefs,
@@ -1125,72 +1401,154 @@ async def update_profile(
     payload: ProfileUpdateRequest,
     account_id: str = Depends(sec_mod.get_current_account_id),
 ):
-    if payload.age is not None and payload.age < 18 and not payload.parental_consent_verified:
-        raise HTTPException(
-            status_code=400,
-            detail="DPDP Rules 2025: Verifiable parental consent is required for age under 18.",
-        )
-
-    pcols = _TABLE_COLUMNS.get("profiles", set())
-    sets: List[str] = []
-    vals: List[Any] = []
-
-    if payload.full_name is not None:
-        col = "full_name_enc" if "full_name_enc" in pcols else "full_name"
-        vals.append(_encrypt_bytes(payload.full_name.strip()) if col == "full_name_enc" else payload.full_name.strip())
-        sets.append(f"{col} = ${len(vals)}")
-    if payload.age is not None:
-        vals.append(payload.age)
-        sets.append(f"age = ${len(vals)}")
-    if payload.gender is not None:
-        g = payload.gender.strip().lower()
-        vals.append(g if g in {"male", "female", "other"} else "other")
-        sets.append(f"gender = ${len(vals)}")
-    if payload.abha_address is not None:
-        clean_abha = payload.abha_address.strip() or None
-        if "abha_address_enc" in pcols:
-            vals.append(_encrypt_bytes(clean_abha) if clean_abha else None)
-            sets.append(f"abha_address_enc = ${len(vals)}")
-        elif "abha_address" in pcols:
-            vals.append(clean_abha)
-            sets.append(f"abha_address = ${len(vals)}")
-    if payload.parental_consent_verified is not None:
-        if "parental_consent_verified" in pcols:
-            vals.append(payload.parental_consent_verified)
-            sets.append(f"parental_consent_verified = ${len(vals)}")
-        elif "parental_consent" in pcols:
-            vals.append(payload.parental_consent_verified)
-            sets.append(f"parental_consent = ${len(vals)}")
-
-    clean_prefs = None
-    if payload.ui_preferences is not None:
-        clean_prefs = _sanitize_ui_preferences(payload.ui_preferences)
-        if "ui_preferences" in pcols:
-            vals.append(json.dumps(clean_prefs))
-            sets.append(f"ui_preferences = ${len(vals)}::jsonb")
-
-    if not sets:
-        return {"status": "NO_CHANGES", "profile_id": profile_id, "ui_preferences": clean_prefs}
-
-    vals.extend([profile_id, account_id])
-    pid_idx = len(vals) - 1
-    aid_idx = len(vals)
-
     pool = _get_pool()
+    await _ensure_table_columns(pool)
+    pcols = _TABLE_COLUMNS.get("profiles", set())
+
     async with pool.acquire() as conn:
-        res = await conn.fetchrow(
-            f"""
-            UPDATE profiles
-            SET {', '.join(sets)}
-            WHERE profile_id = ${pid_idx} AND account_id = ${aid_idx}::uuid
-            RETURNING profile_id
-            """,
-            *vals,
-        )
-        if not res:
+        active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
+        existing_target = next((p for p in active_profiles if p["profile_id"] == profile_id), None)
+        if not existing_target:
             raise HTTPException(status_code=404, detail="Profile not found.")
 
-    return {"status": "UPDATED", "profile_id": profile_id, "ui_preferences": clean_prefs}
+        eff_age_check = payload.age if payload.age is not None else int(existing_target["age"])
+        eff_consent_check = (
+            payload.parental_consent_verified
+            if payload.parental_consent_verified is not None
+            else bool(existing_target.get("parental_consent"))
+        )
+        if payload.age is not None and eff_age_check < 18 and not eff_consent_check:
+            raise HTTPException(
+                status_code=400,
+                detail="DPDP Rules 2025: Verifiable parental consent is required for age under 18.",
+            )
+
+        needs_rel_validation = any(
+            v is not None
+            for v in (payload.relationship, payload.age, payload.gender, payload.previous_main_new_relationship)
+        )
+        validated_rel: Optional[str] = None
+        old_main_id: Optional[str] = None
+        old_main_new_rel: Optional[str] = None
+
+        if needs_rel_validation:
+            eff_name = payload.full_name.strip() if payload.full_name is not None else existing_target["full_name"]
+            eff_age = payload.age if payload.age is not None else int(existing_target["age"])
+            eff_gender = (
+                payload.gender.strip().lower()
+                if payload.gender is not None
+                else (existing_target.get("gender") or "other").lower()
+            )
+            if eff_gender not in {"male", "female", "other"}:
+                eff_gender = "other"
+            eff_rel = (
+                payload.relationship
+                if payload.relationship is not None
+                else _effective_relationship(existing_target, active_profiles)
+            )
+            if eff_rel:
+                validated_rel, old_main_id, old_main_new_rel = _validate_family_relationships(
+                    active_profiles,
+                    editing_profile_id=profile_id,
+                    candidate_name=eff_name,
+                    candidate_age=eff_age,
+                    candidate_gender=eff_gender,
+                    candidate_relationship=eff_rel,
+                    previous_main_new_relationship=payload.previous_main_new_relationship,
+                )
+
+        sets: List[str] = []
+        vals: List[Any] = []
+
+        if payload.full_name is not None:
+            col = "full_name_enc" if "full_name_enc" in pcols else "full_name"
+            vals.append(_encrypt_bytes(payload.full_name.strip()) if col == "full_name_enc" else payload.full_name.strip())
+            sets.append(f"{col} = ${len(vals)}")
+        if payload.age is not None:
+            vals.append(payload.age)
+            sets.append(f"age = ${len(vals)}")
+        if payload.gender is not None:
+            g = payload.gender.strip().lower()
+            vals.append(g if g in {"male", "female", "other"} else "other")
+            sets.append(f"gender = ${len(vals)}")
+        if payload.abha_address is not None:
+            clean_abha = payload.abha_address.strip() or None
+            if "abha_address_enc" in pcols:
+                vals.append(_encrypt_bytes(clean_abha) if clean_abha else None)
+                sets.append(f"abha_address_enc = ${len(vals)}")
+            elif "abha_address" in pcols:
+                vals.append(clean_abha)
+                sets.append(f"abha_address = ${len(vals)}")
+        if payload.parental_consent_verified is not None:
+            if "parental_consent_verified" in pcols:
+                vals.append(payload.parental_consent_verified)
+                sets.append(f"parental_consent_verified = ${len(vals)}")
+            elif "parental_consent" in pcols:
+                vals.append(payload.parental_consent_verified)
+                sets.append(f"parental_consent = ${len(vals)}")
+        if validated_rel is not None:
+            if "relationship" in pcols:
+                vals.append(validated_rel)
+                sets.append(f"relationship = ${len(vals)}")
+            if "is_default" in pcols:
+                vals.append(validated_rel == "main")
+                sets.append(f"is_default = ${len(vals)}")
+
+        clean_prefs = None
+        if payload.ui_preferences is not None:
+            clean_prefs = _sanitize_ui_preferences(payload.ui_preferences)
+            if "ui_preferences" in pcols:
+                vals.append(json.dumps(clean_prefs))
+                sets.append(f"ui_preferences = ${len(vals)}::jsonb")
+
+        if not sets:
+            return {
+                "status": "NO_CHANGES",
+                "profile_id": profile_id,
+                "relationship": validated_rel or existing_target.get("relationship"),
+                "ui_preferences": clean_prefs,
+            }
+
+        vals.extend([profile_id, account_id])
+        pid_idx = len(vals) - 1
+        aid_idx = len(vals)
+
+        async with conn.transaction():
+            if old_main_id and old_main_new_rel:
+                reassign_sets = []
+                reassign_vals: List[Any] = []
+                if "is_default" in pcols:
+                    reassign_vals.append(False)
+                    reassign_sets.append(f"is_default = ${len(reassign_vals)}")
+                if "relationship" in pcols:
+                    reassign_vals.append(old_main_new_rel)
+                    reassign_sets.append(f"relationship = ${len(reassign_vals)}")
+                if reassign_sets:
+                    reassign_vals.extend([old_main_id, account_id])
+                    await conn.execute(
+                        f"UPDATE profiles SET {', '.join(reassign_sets)} WHERE profile_id = ${len(reassign_vals)-1} AND account_id = ${len(reassign_vals)}::uuid",
+                        *reassign_vals,
+                    )
+
+            res = await conn.fetchrow(
+                f"""
+                UPDATE profiles
+                SET {', '.join(sets)}
+                WHERE profile_id = ${pid_idx} AND account_id = ${aid_idx}::uuid
+                RETURNING profile_id
+                """,
+                *vals,
+            )
+            if not res:
+                raise HTTPException(status_code=404, detail="Profile not found.")
+
+    return {
+        "status": "UPDATED",
+        "profile_id": profile_id,
+        "relationship": validated_rel or existing_target.get("relationship"),
+        "is_default": (validated_rel == "main") if validated_rel is not None else existing_target.get("is_default"),
+        "ui_preferences": clean_prefs,
+    }
 
 
 # ============================================================================
@@ -1202,8 +1560,12 @@ async def list_profile_reports(
     include_deleted: bool = True,
     account_id: str = Depends(sec_mod.get_current_account_id),
 ):
+    pool = _get_pool()
+    await _ensure_table_columns(pool)
     rcols = _TABLE_COLUMNS.get("reports", set())
     uri_col = "gcs_uri" if "gcs_uri" in rcols else "s3_encrypted_uri"
+    src_expr = "COALESCE(lab_name, source_type)" if "lab_name" in rcols else "source_type"
+    rdate_expr = "report_date" if "report_date" in rcols else "created_at::date"
     has_deleted = "deleted_at" in rcols
     del_select = (
         "deleted_at, purge_after, COALESCE(deleted_with_profile, FALSE) AS deleted_with_profile"
@@ -1212,17 +1574,16 @@ async def list_profile_reports(
     )
     del_filter = "AND ($3::boolean = TRUE OR deleted_at IS NULL)" if has_deleted else ""
     order_clause = (
-        "ORDER BY (deleted_at IS NOT NULL), report_date DESC, created_at DESC"
+        f"ORDER BY (deleted_at IS NOT NULL), {rdate_expr} DESC, created_at DESC"
         if has_deleted
-        else "ORDER BY report_date DESC, created_at DESC"
+        else f"ORDER BY {rdate_expr} DESC, created_at DESC"
     )
 
-    pool = _get_pool()
     async with pool.acquire() as conn:
         sql = f"""
             SELECT report_id::text, profile_id, source_type,
-                   COALESCE(lab_name, source_type) AS source_name,
-                   report_date, {uri_col} AS uri, status, created_at, {del_select}
+                   {src_expr} AS source_name,
+                   {rdate_expr} AS report_date, {uri_col} AS uri, status, created_at, {del_select}
             FROM reports
             WHERE profile_id = $1
               AND account_id = $2::uuid
@@ -1308,6 +1669,7 @@ async def upload_report(
     gcs_uri = f"gs://{bucket_name}/{blob_path}"
 
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
 
@@ -1336,7 +1698,18 @@ async def upload_report(
         ],
     }
 
-    result = await asyncio.to_thread(medsaar_agent.invoke, initial_state, config)
+    try:
+        result = await asyncio.to_thread(medsaar_agent.invoke, initial_state, config)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Report OCR / agent pipeline failed: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Report extraction failed: {str(exc)[:240]}",
+        )
+
+    result_dict = result if isinstance(result, dict) else {}
 
     # Persist raw encrypted object to GCS ONLY after Vision OCR succeeds
     stored_uri = await asyncio.to_thread(
@@ -1345,13 +1718,13 @@ async def upload_report(
 
     extracted_lab = (
         (lab_name_override or "").strip()
-        or result.get("extracted_lab_name")
+        or result_dict.get("extracted_lab_name")
         or source_type
     )
     extracted_dt = _parse_report_date(
-        report_date_override or result.get("extracted_report_date")
+        report_date_override or result_dict.get("extracted_report_date")
     )
-    extracted_obs = result.get("extracted_observations") or []
+    extracted_obs = result_dict.get("extracted_observations") or []
 
     # Check if LangGraph paused for smart profile-resolution HITL confirmation
     interrupt_payload = _extract_interrupt_payload(medsaar_agent, config, result)
@@ -1365,27 +1738,32 @@ async def upload_report(
             base_payload.get("extracted_name_on_report")
             or base_payload.get("extracted_patient_name")
             or ext_details.get("full_name")
-            or result.get("extracted_patient_name")
+            or result_dict.get("extracted_patient_name")
             or ""
         )
         ext_age = (
-            base_payload.get("extracted_patient_age")
-            if base_payload.get("extracted_patient_age") is not None
+            base_payload.get("extracted_age_on_report")
+            if base_payload.get("extracted_age_on_report") is not None
             else (
-                base_payload.get("extracted_age")
-                if base_payload.get("extracted_age") is not None
+                base_payload.get("extracted_patient_age")
+                if base_payload.get("extracted_patient_age") is not None
                 else (
-                    ext_details.get("age")
-                    if ext_details.get("age") is not None
-                    else result.get("extracted_patient_age")
+                    base_payload.get("extracted_age")
+                    if base_payload.get("extracted_age") is not None
+                    else (
+                        ext_details.get("age")
+                        if ext_details.get("age") is not None
+                        else result_dict.get("extracted_patient_age")
+                    )
                 )
             )
         )
         ext_gender = (
-            base_payload.get("extracted_patient_gender")
+            base_payload.get("extracted_gender_on_report")
+            or base_payload.get("extracted_patient_gender")
             or base_payload.get("extracted_gender")
             or ext_details.get("gender")
-            or result.get("extracted_patient_gender")
+            or result_dict.get("extracted_patient_gender")
             or "other"
         )
         interrupt_payload = {
@@ -1395,11 +1773,18 @@ async def upload_report(
             "recommended_action": "CREATE_NEW_PROFILE",
             "extracted_name_on_report": ext_name,
             "extracted_patient_name": ext_name,
+            "extracted_age_on_report": ext_age,
             "extracted_patient_age": ext_age,
             "extracted_age": ext_age,
+            "extracted_gender_on_report": ext_gender,
             "extracted_patient_gender": ext_gender,
             "extracted_gender": ext_gender,
             "extracted_patient_details": {
+                "full_name": ext_name,
+                "age": ext_age,
+                "gender": ext_gender,
+            },
+            "suggested_new_profile": {
                 "full_name": ext_name,
                 "age": ext_age,
                 "gender": ext_gender,
@@ -1430,7 +1815,7 @@ async def upload_report(
         }
 
     # Auto-matched (100% match with uploading profile) — save directly with Source + Date dedup
-    resolved_pid = result.get("resolved_profile_id") or clean_target_pid or active_profiles[0]["profile_id"]
+    resolved_pid = result_dict.get("resolved_profile_id") or clean_target_pid or active_profiles[0]["profile_id"]
     async with pool.acquire() as conn:
         async with conn.transaction():
             report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
@@ -1473,6 +1858,7 @@ async def confirm_profile_mapping(
 
     # Verify chosen (or newly created) profile belongs to this account
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         profs = await _fetch_account_profiles(conn, account_id, include_deleted=False)
         if not any(p["profile_id"] == payload.confirmed_profile_id for p in profs):
@@ -1803,6 +2189,7 @@ async def get_profile_analytics(
     account_id: str = Depends(sec_mod.get_current_account_id),
 ):
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         return await _compute_profile_longitudinal_analytics(conn, profile_id, account_id)
 
@@ -1818,6 +2205,7 @@ async def export_doctor_pdf(
     Patient PII is decrypted strictly in short-lived memory and never logged.
     """
     pool = _get_pool()
+    await _ensure_table_columns(pool)
     async with pool.acquire() as conn:
         active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
         profile_meta = next((p for p in active_profiles if p["profile_id"] == profile_id), None)
