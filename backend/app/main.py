@@ -1245,11 +1245,10 @@ async def upload_report(
     async with pool.acquire() as conn:
         active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
 
-    if not active_profiles:
-        raise HTTPException(
-            status_code=400,
-            detail="No active patient profiles found. Please create a profile first.",
-        )
+    # Allow 0-profile direct uploads: sanitize target_profile_id if no active profile matches
+    clean_target_pid = (target_profile_id or "").strip() or None
+    if clean_target_pid and not any(p["profile_id"] == clean_target_pid for p in active_profiles):
+        clean_target_pid = None
 
     thread_id = f"thr-{secrets.token_hex(6)}"
     config = {"configurable": {"thread_id": thread_id}}
@@ -1257,7 +1256,7 @@ async def upload_report(
     initial_state = {
         "account_id": account_id,
         "source_type": source_type,
-        "target_profile_id": target_profile_id,
+        "target_profile_id": clean_target_pid,
         "file_bytes": file_bytes,
         "mime_type": mime_type,
         "filename": safe_name,
@@ -1290,6 +1289,64 @@ async def upload_report(
 
     # Check if LangGraph paused for smart profile-resolution HITL confirmation
     interrupt_payload = _extract_interrupt_payload(medsaar_agent, config, result)
+
+    # When the account has 0 active profiles (user skipped initial profile creation),
+    # always pause with a pre-filled CREATE_NEW_PROFILE payload extracted from the report.
+    if not active_profiles:
+        base_payload = dict(interrupt_payload) if isinstance(interrupt_payload, dict) else {}
+        ext_details = base_payload.get("extracted_patient_details") or {}
+        ext_name = (
+            base_payload.get("extracted_name_on_report")
+            or base_payload.get("extracted_patient_name")
+            or ext_details.get("full_name")
+            or result.get("extracted_patient_name")
+            or ""
+        )
+        ext_age = (
+            base_payload.get("extracted_patient_age")
+            if base_payload.get("extracted_patient_age") is not None
+            else (
+                base_payload.get("extracted_age")
+                if base_payload.get("extracted_age") is not None
+                else (
+                    ext_details.get("age")
+                    if ext_details.get("age") is not None
+                    else result.get("extracted_patient_age")
+                )
+            )
+        )
+        ext_gender = (
+            base_payload.get("extracted_patient_gender")
+            or base_payload.get("extracted_gender")
+            or ext_details.get("gender")
+            or result.get("extracted_patient_gender")
+            or "other"
+        )
+        interrupt_payload = {
+            **base_payload,
+            "action_required": "CONFIRM_PROFILE_MAPPING",
+            "reason": "NO_EXISTING_PROFILES",
+            "recommended_action": "CREATE_NEW_PROFILE",
+            "extracted_name_on_report": ext_name,
+            "extracted_patient_name": ext_name,
+            "extracted_patient_age": ext_age,
+            "extracted_age": ext_age,
+            "extracted_patient_gender": ext_gender,
+            "extracted_gender": ext_gender,
+            "extracted_patient_details": {
+                "full_name": ext_name,
+                "age": ext_age,
+                "gender": ext_gender,
+            },
+            "extracted_lab_name": extracted_lab,
+            "extracted_report_date": extracted_dt.isoformat(),
+            "best_similarity_score": 0.0,
+            "target_similarity_score": 0.0,
+            "suggested_profiles": [],
+            "other_profile_suggestions": [],
+            "observations_count": len(extracted_obs),
+        }
+
     if interrupt_payload is not None:
         _PENDING_UPLOADS[thread_id] = {
             "account_id": account_id,
@@ -1307,64 +1364,7 @@ async def upload_report(
         }
 
     # Auto-matched (100% match with uploading profile) — save directly with Source + Date dedup
-    resolved_pid = result.get("resolved_profile_id") or target_profile_id or active_profiles[0]["profile_id"]
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
-                conn,
-                account_id=account_id,
-                profile_id=resolved_pid,
-                source_type=source_type,
-                lab_name=extracted_lab,
-                report_date=extracted_dt,
-                gcs_uri=stored_uri,
-                observations=extracted_obs,
-            )
-
-    return {
-        "status": "COMPLETED",
-        "report_id": report_id,
-        "profile_id": resolved_pid,
-        "source_name": extracted_lab,
-        "report_date": extracted_dt.isoformat(),
-        "deduplicated": was_dedup,
-        "inserted_observations": inserted,
-        "updated_observations": updated,
-        "observations": extracted_obs,
-    }
-
-
-@app.post("/api/v1/reports/confirm-profile")
-async def confirm_profile_mapping(
-    payload: ConfirmProfileRequest,
-    account_id: str = Depends(sec_mod.get_current_account_id),
-):
-    pending = _PENDING_UPLOADS.get(payload.thread_id)
-    if not pending or pending["account_id"] != account_id:
-        raise HTTPException(
-            status_code=404,
-            detail="Pending upload confirmation expired or not found. Please re-upload the report.",
-        )
-
-    # Verify chosen (or newly created) profile belongs to this account
-    pool = _get_pool()
-    async with pool.acquire() as conn:
-        profs = await _fetch_account_profiles(conn, account_id, include_deleted=False)
-        if not any(p["profile_id"] == payload.confirmed_profile_id for p in profs):
-            raise HTTPException(status_code=404, detail="Confirmed profile not found or inactive.")
-
-    config = {"configurable": {"thread_id": payload.thread_id}}
-    try:
-        resumed = await asyncio.to_thread(
-            medsaar_agent.invoke,
-            Command(resume={"confirmed_profile_id": payload.confirmed_profile_id}),
-            config,
-        )
-    except Exception as exc:
-        logger.warning("LangGraph resume notice (%s); persisting from pending cache.", exc)
-        resumed = {}
-
-    observations = resumed.get("extracted_observations") or pending["observations"]
+    resolved_pid = result.get("resolved_profile_id") or clean_target_pid or active_profiles[0]["profile_id"]
 
     async with pool.acquire() as conn:
         async with conn.transaction():
