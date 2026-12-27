@@ -445,6 +445,52 @@ const WORKSPACE_THEME_CSS = `
   }
 `;
 
+// Phone layout (below Tailwind's `sm` breakpoint). Desktop and tablet are unaffected.
+const MOBILE_QUERY = '(max-width: 639px)';
+const MOBILE_CSS = `
+  @media ${MOBILE_QUERY} {
+    /* 16px stops iOS from zooming into a focused field; 40px gives a comfortable tap target */
+    input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px !important; }
+    button, select, input:not([type="checkbox"]):not([type="radio"]) { min-height: 40px; }
+    input[type="file"] { width: 100%; }
+    input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; flex-shrink: 0; }
+
+    /* Pop-ups become bottom sheets that scroll inside the screen */
+    .ms-overlay { align-items: flex-end; padding: 0; }
+    .ms-overlay > * { max-width: 100%; max-height: 92dvh; overflow-y: auto; border-radius: 1rem 1rem 0 0; }
+    .ms-overlay .ms-sheet-body { max-height: none; }
+
+    .ms-toast { left: 0.75rem; right: 0.75rem; bottom: 0.75rem; max-width: none; justify-content: space-between; }
+
+    /* Wide tables become one card per row */
+    .ms-stack, .ms-stack > tbody, .ms-stack > tbody > tr, .ms-stack > tbody > tr > td { display: block; width: 100%; }
+    .ms-stack > thead { display: none; }
+    .ms-stack > tbody > tr { padding: 0.5rem 0; }
+    .ms-stack > tbody > tr > td { padding: 0.25rem 0.75rem; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+    .ms-stack > tbody > tr > td[data-label] { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); column-gap: 0.5rem; }
+    .ms-stack > tbody > tr > td[data-label]::before {
+      content: attr(data-label); grid-column: 1; grid-row: 1 / span 3;
+      font-size: 10px; font-weight: 700; text-transform: uppercase; opacity: 0.6;
+    }
+    .ms-stack > tbody > tr > td[data-label] > * { grid-column: 2; justify-self: start; max-width: 100%; }
+    .ms-stack > tbody > tr > td[data-nolabel] { display: none; }
+  }
+`;
+
+const useIsMobile = () => {
+  const [isMobile, setIsMobile] = useState(
+    () => typeof window !== 'undefined' && Boolean(window.matchMedia?.(MOBILE_QUERY).matches)
+  );
+  useEffect(() => {
+    const mq = window.matchMedia?.(MOBILE_QUERY);
+    if (!mq) return undefined;
+    const onChange = (e) => setIsMobile(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return isMobile;
+};
+
 // ============================================================================
 // FIREBASE PHONE AUTH LOADER (ZERO EXTRA NPM DEPS — AUTO-DISCOVERS HOSTING CONFIG)
 // ============================================================================
@@ -1580,13 +1626,20 @@ const SEED_REPORTS = [
 // LIGHTWEIGHT SVG LONGITUDINAL TREND CHART (ZERO EXTERNAL CHART DEPS)
 // ============================================================================
 function TrendLineChart({ param, isDark = false }) {
+  const isMobile = useIsMobile();
   const history = param.history || [];
   if (history.length === 0) return null;
 
-  const width = 580;
-  const height = 210;
-  const padL = 48;
-  const padR = 24;
+  const width = isMobile ? 340 : 580;
+  const height = isMobile ? 220 : 210;
+  const padL = isMobile ? 34 : 48;
+  const padR = isMobile ? 16 : 24;
+  // On phones label only a few readings so dates and values do not collide
+  const lastIdx = history.length - 1;
+  const showLabel = (i) =>
+    !isMobile || history.length <= 3 || i === 0 || i === lastIdx || i === Math.round(lastIdx / 2);
+  const labelAnchor = (i) =>
+    !isMobile || history.length === 1 ? 'middle' : i === 0 ? 'start' : i === lastIdx ? 'end' : 'middle';
   const padT = 20;
   const padB = 34;
 
@@ -1625,7 +1678,7 @@ function TrendLineChart({ param, isDark = false }) {
 
   return (
     <div className="w-full overflow-x-auto">
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full max-w-full h-52 select-none">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full max-w-full h-auto sm:h-52 select-none">
         <rect
           x={padL}
           y={Math.min(refBandTop, refBandBottom)}
@@ -1687,6 +1740,8 @@ function TrendLineChart({ param, isDark = false }) {
                 stroke={dotRing}
                 strokeWidth="2"
               />
+              {showLabel(i) && (
+                <>
               <text
                 x={cx}
                 y={cy - 10}
@@ -1697,12 +1752,14 @@ function TrendLineChart({ param, isDark = false }) {
               >
                 {h.value}
               </text>
-              <text x={cx} y={height - 14} textAnchor="middle" fontSize="10" fill={dateTxt}>
+              <text x={cx} y={height - 14} textAnchor={labelAnchor(i)} fontSize="10" fill={dateTxt}>
                 {formatShortDate(h.report_date)}
               </text>
-              <text x={cx} y={height - 3} textAnchor="middle" fontSize="9" fill={srcTxt}>
-                {(h.source_name || '').slice(0, 14)}
+              <text x={cx} y={height - 3} textAnchor={labelAnchor(i)} fontSize="9" fill={srcTxt}>
+                {(h.source_name || '').slice(0, isMobile ? 12 : 14)}
               </text>
+                </>
+              )}
             </g>
           );
         })}
@@ -2005,6 +2062,7 @@ export default function App() {
   const profileSaveLockRef = useRef(false);
   const hitlLockRef = useRef(false);
   const fileInputRef = useRef(null);
+  const paramDetailRef = useRef(null);
 
   const [profiles, setProfiles] = useState(DEFAULT_MODE === 'LIVE' ? [] : SEED_PROFILES);
   const [reports, setReports] = useState(DEFAULT_MODE === 'LIVE' ? [] : SEED_REPORTS);
@@ -4066,6 +4124,7 @@ export default function App() {
   if (!token) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 flex items-center justify-center p-4">
+        <style>{MOBILE_CSS}</style>
         <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
           <div className="bg-blue-700 px-6 py-5 text-white space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -4193,7 +4252,7 @@ export default function App() {
           <div
             onClick={closeDemoGate}
             onKeyDown={(e) => e.key === 'Escape' && closeDemoGate()}
-            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+            className="ms-overlay fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
           >
             <form
               onSubmit={handleDemoPasswordSubmit}
@@ -4314,6 +4373,7 @@ export default function App() {
       }}
     >
       <style>{WORKSPACE_THEME_CSS}</style>
+      <style>{MOBILE_CSS}</style>
 
       <OrganUploadBusyOverlay
         visible={uploadBusy || hitlSubmitting}
@@ -4327,7 +4387,7 @@ export default function App() {
 
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-[60] max-w-md rounded-xl px-4 py-3 text-xs font-semibold shadow-xl border flex items-center gap-2 ${
+          className={`ms-toast fixed bottom-5 right-5 z-[60] max-w-md rounded-xl px-4 py-3 text-xs font-semibold shadow-xl border flex items-center gap-2 ${
             toast.tone === 'error'
               ? 'bg-red-600 text-white border-red-700'
               : toast.tone === 'warning'
@@ -4352,7 +4412,7 @@ export default function App() {
       {duplicateAlert && (
         <div
           onClick={() => setDuplicateAlert(null)}
-          className="fixed inset-0 z-[58] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="ms-overlay fixed inset-0 z-[58] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <div
             role="alertdialog"
@@ -4393,13 +4453,13 @@ export default function App() {
 
       {/* Top Sticky Clinical Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm">
               <HeartPulse className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex flex-col items-start sm:flex-row sm:items-center sm:gap-2 sm:flex-wrap">
                 <h1 className="text-base font-bold tracking-tight text-slate-900">MedSaar</h1>
                 <span
                   className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -4408,7 +4468,10 @@ export default function App() {
                       : 'bg-amber-100 text-amber-800'
                   }`}
                 >
-                  {mode === 'LIVE' ? 'LIVE CLOUD VAULT' : 'INTERACTIVE DEMO'}
+                  <span className="sm:hidden">{mode === 'LIVE' ? 'LIVE' : 'DEMO'}</span>
+                  <span className="hidden sm:inline">
+                    {mode === 'LIVE' ? 'LIVE CLOUD VAULT' : 'INTERACTIVE DEMO'}
+                  </span>
                 </span>
                 {selectedProfile && !selectedProfile.deleted_at && (
                   <span className="hidden sm:inline-flex items-center text-[10px] font-semibold bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full">
@@ -4416,11 +4479,11 @@ export default function App() {
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-500">{t('headerSubtitle')}</p>
+              <p className="hidden sm:block text-[11px] text-slate-500">{t('headerSubtitle')}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
             {/* Quick Dark / Light Theme Toggle */}
             <button
               type="button"
@@ -4455,28 +4518,34 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => fetchLiveReportsForProfile(selectedProfile.profile_id)}
+                aria-label={t('sync')}
                 disabled={loadingReports}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg transition disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`} />
-                {t('sync')}
+                <span className="hidden sm:inline">{t('sync')}</span>
               </button>
             )}
             {selectedProfile && !selectedProfile.deleted_at && (
               <button
                 type="button"
                 onClick={handleDoctorExport}
+                aria-label={t('doctorPdf')}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 px-3 py-1.5 rounded-lg transition"
               >
-                <Download className="w-3.5 h-3.5" /> {t('doctorPdf')}
+                <Download className="w-3.5 h-3.5" />
+                <span className="sm:hidden">PDF</span>
+                <span className="hidden sm:inline">{t('doctorPdf')}</span>
               </button>
             )}
             <button
               type="button"
               onClick={handleLogout}
+              aria-label={t('signOut')}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200 px-3 py-1.5 rounded-lg transition"
             >
-              <LogOut className="w-3.5 h-3.5" /> {t('signOut')}
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t('signOut')}</span>
             </button>
           </div>
         </div>
@@ -4503,7 +4572,7 @@ export default function App() {
                   {t('familyProfiles')} ({activeProfiles.length} Active
                   {deletedProfiles.length ? ` • ${deletedProfiles.length} Soft-Deleted` : ''})
                 </h2>
-                <p className="text-xs text-slate-500">{t('familyProfilesDesc')}</p>
+                <p className="hidden sm:block text-xs text-slate-500">{t('familyProfilesDesc')}</p>
               </div>
             </div>
             <button
@@ -4539,7 +4608,7 @@ export default function App() {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="flex overflow-x-auto snap-x snap-mandatory pb-1 sm:pb-0 sm:grid sm:grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {profiles.map((prof) => {
                 const isSelected = selectedProfile?.profile_id === prof.profile_id;
                 const isDeleted = Boolean(prof.deleted_at);
@@ -4549,7 +4618,9 @@ export default function App() {
                   <div
                     key={prof.profile_id}
                     onClick={() => setSelectedProfileId(prof.profile_id)}
-                    className={`rounded-xl border p-3.5 cursor-pointer transition space-y-2.5 ${
+                    className={`shrink-0 snap-start sm:w-auto rounded-xl border p-3.5 cursor-pointer transition space-y-2.5 ${
+                      profiles.length > 1 ? 'w-[85%]' : 'w-full'
+                    } ${
                       isDeleted
                         ? 'bg-slate-100/90 border-dashed border-slate-300 opacity-65 grayscale'
                         : isSelected
@@ -4713,7 +4784,7 @@ export default function App() {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex flex-wrap bg-white p-1 rounded-xl border border-slate-200 shadow-sm gap-1">
+              <div className="grid grid-cols-3 w-full sm:w-auto sm:inline-flex sm:flex-wrap bg-white p-1 rounded-xl border border-slate-200 shadow-sm gap-1">
                 {[
                   {
                     id: 'ANALYTICS',
@@ -4735,7 +4806,7 @@ export default function App() {
                     <button
                       key={tab.id}
                       onClick={() => setActiveTab(tab.id)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition ${
+                      className={`inline-flex flex-col sm:flex-row items-center justify-center text-center leading-tight sm:leading-4 gap-1 sm:gap-1.5 px-1 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition ${
                         active
                           ? 'bg-blue-600 text-white shadow-sm'
                           : 'text-slate-600 hover:bg-slate-100'
@@ -4839,7 +4910,15 @@ export default function App() {
                           <button
                             key={param.parameter}
                             type="button"
-                            onClick={() => setSelectedParamName(param.parameter)}
+                            onClick={() => {
+                              setSelectedParamName(param.parameter);
+                              if (window.matchMedia?.(MOBILE_QUERY).matches) {
+                                setTimeout(
+                                  () => paramDetailRef.current?.scrollIntoView({ behavior: 'smooth' }),
+                                  50
+                                );
+                              }
+                            }}
                             className={`w-full text-left rounded-xl border p-3 transition ${
                               isSelected
                                 ? 'bg-blue-50 border-blue-500 ring-1 ring-blue-500/20'
@@ -4882,7 +4961,7 @@ export default function App() {
                     </div>
 
                     {activeParam && (
-                      <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+                      <div ref={paramDetailRef} className="scroll-mt-20 lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
                         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                           <div>
                             <div className="flex items-center gap-2 flex-wrap">
@@ -4924,7 +5003,7 @@ export default function App() {
                         <TrendLineChart param={activeParam} isDark={isDark} />
 
                         <div className="overflow-x-auto rounded-xl border border-slate-200">
-                          <table className="w-full text-xs text-left border-collapse">
+                          <table className="ms-stack w-full text-xs text-left border-collapse">
                             <thead>
                               <tr className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
                                 <th className="py-2 px-3">Test Date</th>
@@ -4942,10 +5021,10 @@ export default function App() {
                                     key={`${h.report_id}-${idx}`}
                                     className={isAbnormal ? 'bg-red-50/40' : ''}
                                   >
-                                    <td className="py-2 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                                    <td data-label="Test date" className="py-2 px-3 font-semibold text-slate-900 whitespace-nowrap">
                                       {formatShortDate(h.report_date)}
                                     </td>
-                                    <td className="py-2 px-3 text-slate-700">
+                                    <td data-label="Lab" className="py-2 px-3 text-slate-700">
                                       <div>{h.source_name || 'Lab Report'}</div>
                                       {h.raw_parameter &&
                                         h.raw_parameter.toLowerCase() !==
@@ -4955,17 +5034,17 @@ export default function App() {
                                           </div>
                                         )}
                                     </td>
-                                    <td
+                                    <td data-label="Value"
                                       className={`py-2 px-3 font-bold whitespace-nowrap ${
                                         isAbnormal ? 'text-red-700' : 'text-slate-900'
                                       }`}
                                     >
                                       {h.value} {h.unit}
                                     </td>
-                                    <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                                    <td data-label="Range" className="py-2 px-3 text-slate-600 whitespace-nowrap">
                                       {h.ref_low ?? '—'} – {h.ref_high ?? '—'} {h.unit}
                                     </td>
-                                    <td className="py-2 px-3 whitespace-nowrap">
+                                    <td data-label="Status" className="py-2 px-3 whitespace-nowrap">
                                       <span
                                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                           isAbnormal
@@ -5001,8 +5080,8 @@ export default function App() {
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Displays both <strong>Test Date</strong> (printed on report) and{' '}
-                      <strong>Uploaded On</strong> (actual upload date/time). Duplicates matching{' '}
-                      <strong>Profile + Lab Name + Test Date</strong> are automatically prevented.
+                      <strong>Uploaded On</strong> (actual upload date/time). Duplicate uploads (same file, or
+                      a matching file or lab name for the same test date) are prevented.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -5065,7 +5144,7 @@ export default function App() {
                   </p>
                 ) : (
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
-                    <table className="w-full text-xs text-left border-collapse">
+                    <table className="ms-stack w-full text-xs text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
                           <th className="py-2.5 pl-3 pr-2 w-8" />
@@ -5081,7 +5160,11 @@ export default function App() {
                         {filteredReports.map((rep, idx) => {
                           const isDeleted = Boolean(rep.deleted_at);
                           const daysLeft = getDaysUntilPurge(rep.purge_after);
-                          const allObs = rep.observations || [];
+                          // Records without a stored flag (e.g. demo seed data) are flagged from their range
+                          const allObs = (rep.observations || []).map((o) => ({
+                            ...o,
+                            flag: o.flag || evaluateFlag(o.value, o.ref_low, o.ref_high),
+                          }));
                           const abnormalCount = allObs.filter((o) => o.flag !== 'NORMAL').length;
                           const shownObs = reportAbnormalOnly
                             ? allObs.filter((o) => o.flag !== 'NORMAL')
@@ -5103,14 +5186,14 @@ export default function App() {
                                     : 'bg-white hover:bg-slate-50/80'
                                 }`}
                               >
-                                <td className="py-3 pl-3 pr-2 align-middle text-slate-500">
+                                <td data-nolabel="true" className="py-3 pl-3 pr-2 align-middle text-slate-500">
                                   {isExpanded ? (
                                     <ChevronDown className="w-4 h-4 text-blue-600" />
                                   ) : (
                                     <ChevronRight className="w-4 h-4" />
                                   )}
                                 </td>
-                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                <td data-label="Test date" className="py-3 px-3 align-middle whitespace-nowrap">
                                   <div className="font-bold text-slate-900">
                                     {formatShortDate(rep.report_date)}
                                   </div>
@@ -5118,7 +5201,7 @@ export default function App() {
                                     {rep.report_id}
                                   </div>
                                 </td>
-                                <td className="py-3 px-3 align-middle whitespace-nowrap text-slate-700">
+                                <td data-label="Uploaded" className="py-3 px-3 align-middle whitespace-nowrap text-slate-700">
                                   <div className="font-medium">
                                     {formatDateTime(rep.uploaded_at || rep.created_at)}
                                   </div>
@@ -5126,7 +5209,7 @@ export default function App() {
                                     {rep.source_type}
                                   </div>
                                 </td>
-                                <td className="py-3 px-3 align-middle">
+                                <td data-label="Lab" className="py-3 px-3 align-middle">
                                   <div
                                     className={`font-bold ${
                                       isDeleted ? 'line-through text-slate-500' : 'text-slate-900'
@@ -5138,7 +5221,7 @@ export default function App() {
                                     {rep.file_name || '—'}
                                   </div>
                                 </td>
-                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                <td data-label="Tests" className="py-3 px-3 align-middle whitespace-nowrap">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[11px]">
                                       {allObs.length} test{allObs.length === 1 ? '' : 's'}
@@ -5150,7 +5233,7 @@ export default function App() {
                                     )}
                                   </div>
                                 </td>
-                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                <td data-label="Status" className="py-3 px-3 align-middle whitespace-nowrap">
                                   {!isDeleted ? (
                                     <div className="flex items-center gap-1.5">
                                       <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[10px]">
@@ -5168,7 +5251,7 @@ export default function App() {
                                     </span>
                                   )}
                                 </td>
-                                <td
+                                <td data-label="Actions"
                                   className="py-3 pl-3 pr-4 align-middle text-right whitespace-nowrap"
                                   onClick={(e) => e.stopPropagation()}
                                 >
@@ -5215,7 +5298,7 @@ export default function App() {
                                       </p>
                                     ) : (
                                       <div className="overflow-x-auto bg-white rounded-xl border border-slate-200">
-                                        <table className="w-full text-xs text-left border-collapse">
+                                        <table className="ms-stack w-full text-xs text-left border-collapse">
                                           <thead>
                                             <tr className="bg-slate-100/70 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
                                               <th className="py-2 px-3">Biomarker Parameter</th>
@@ -5236,7 +5319,7 @@ export default function App() {
                                                     isAbnormal ? 'bg-red-50/40' : 'hover:bg-slate-50/60'
                                                   }
                                                 >
-                                                  <td className="py-2 px-3">
+                                                  <td data-label="Parameter" className="py-2 px-3">
                                                     <div className="font-semibold text-slate-900">
                                                       {obs.parameter}
                                                     </div>
@@ -5248,25 +5331,25 @@ export default function App() {
                                                         </div>
                                                       )}
                                                   </td>
-                                                  <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                                  <td data-label="LOINC" className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                                                     {obs.loinc_code || '—'}
                                                   </td>
-                                                  <td
+                                                  <td data-label="Value"
                                                     className={`py-2 px-3 font-bold whitespace-nowrap ${
                                                       isAbnormal ? 'text-red-700' : 'text-slate-900'
                                                     }`}
                                                   >
                                                     {obs.value}
                                                   </td>
-                                                  <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                                                  <td data-label="Unit" className="py-2 px-3 text-slate-600 whitespace-nowrap">
                                                     {obs.unit || '—'}
                                                   </td>
-                                                  <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                                                  <td data-label="Range" className="py-2 px-3 text-slate-600 whitespace-nowrap">
                                                     {obs.ref_low != null || obs.ref_high != null
                                                       ? `${obs.ref_low ?? '—'} – ${obs.ref_high ?? '—'}`
                                                       : '—'}
                                                   </td>
-                                                  <td className="py-2 px-3 whitespace-nowrap">
+                                                  <td data-label="Status" className="py-2 px-3 whitespace-nowrap">
                                                     <span
                                                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                                         isAbnormal
@@ -5460,7 +5543,7 @@ export default function App() {
       {/* MODAL 1: SOFT-DELETE CONFIRMATION (PROFILE OR REPORT)              */}
       {/* ================================================================== */}
       {confirmModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="ms-overlay fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
             <div className="bg-red-50 px-5 py-4 border-b border-red-100 flex items-center gap-3">
               <div className="w-10 h-10 rounded-full bg-red-100 text-red-700 flex items-center justify-center shrink-0">
@@ -5539,7 +5622,7 @@ export default function App() {
       {profileModal && (
         <div
           onClick={() => !profileSaving && setProfileModal(null)}
-          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
+          className="ms-overlay fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
         >
           <form
             onSubmit={handleSaveProfile}
@@ -5711,7 +5794,7 @@ export default function App() {
       {/* MODAL 3: SMART PROFILE MATCHING & 0-PROFILE AUTO-CREATE            */}
       {/* ================================================================== */}
       {hitlModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="ms-overlay fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden text-xs">
             <div
               className={`px-5 py-4 border-b flex items-start justify-between gap-3 ${
@@ -5779,7 +5862,7 @@ export default function App() {
               </button>
             </div>
 
-            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+            <div className="ms-sheet-body p-5 space-y-4 max-h-[75vh] overflow-y-auto">
               {!hitlModal.isFirstProfile && hitlModal.recommendedAction === 'USE_OTHER_PROFILE' && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-emerald-950">
                   Match with <strong>{hitlModal.targetProfileName}</strong> is below 75% (
@@ -6128,7 +6211,7 @@ export default function App() {
       {settingsModalOpen && (
         <div
           onClick={() => !savingPrefs && setSettingsModalOpen(false)}
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="ms-overlay fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <form
             onSubmit={handleSaveSettingsModal}
