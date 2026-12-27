@@ -2336,8 +2336,20 @@ export default function App() {
           headers: { Authorization: `Bearer ${token}` },
           body: formData,
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Upload failed on backend');
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok) {
+          const fallbackMsg =
+            rawText && !rawText.trim().startsWith('<')
+              ? rawText.slice(0, 180)
+              : `HTTP ${res.status} from /api/v1/reports/upload`;
+          throw new Error(data.detail || `Upload failed on backend (HTTP ${res.status}): ${fallbackMsg}`);
+        }
 
         if (data.status === 'AWAITING_PROFILE_CONFIRM') {
           const extDetails = data.extracted_patient_details || {};

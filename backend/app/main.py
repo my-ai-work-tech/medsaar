@@ -1365,6 +1365,65 @@ async def upload_report(
 
     # Auto-matched (100% match with uploading profile) — save directly with Source + Date dedup
     resolved_pid = result.get("resolved_profile_id") or clean_target_pid or active_profiles[0]["profile_id"]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
+                conn,
+                account_id=account_id,
+                profile_id=resolved_pid,
+                source_type=source_type,
+                lab_name=extracted_lab,
+                report_date=extracted_dt,
+                gcs_uri=stored_uri,
+                observations=extracted_obs,
+            )
+        analytics_report = await _compute_profile_longitudinal_analytics(conn, resolved_pid, account_id)
+
+    return {
+        "status": "COMPLETED",
+        "report_id": report_id,
+        "profile_id": resolved_pid,
+        "source_name": extracted_lab,
+        "report_date": extracted_dt.isoformat(),
+        "deduplicated": was_dedup,
+        "inserted_observations": inserted,
+        "updated_observations": updated,
+        "observations": extracted_obs,
+        "analytics_report": analytics_report,
+    }
+
+
+@app.post("/api/v1/reports/confirm-profile")
+async def confirm_profile_mapping(
+    payload: ConfirmProfileRequest,
+    account_id: str = Depends(sec_mod.get_current_account_id),
+):
+    pending = _PENDING_UPLOADS.get(payload.thread_id)
+    if not pending or pending["account_id"] != account_id:
+        raise HTTPException(
+            status_code=404,
+            detail="Pending upload confirmation expired or not found. Please re-upload the report.",
+        )
+
+    # Verify chosen (or newly created) profile belongs to this account
+    pool = _get_pool()
+    async with pool.acquire() as conn:
+        profs = await _fetch_account_profiles(conn, account_id, include_deleted=False)
+        if not any(p["profile_id"] == payload.confirmed_profile_id for p in profs):
+            raise HTTPException(status_code=404, detail="Confirmed profile not found or inactive.")
+
+    config = {"configurable": {"thread_id": payload.thread_id}}
+    try:
+        resumed = await asyncio.to_thread(
+            medsaar_agent.invoke,
+            Command(resume={"confirmed_profile_id": payload.confirmed_profile_id}),
+            config,
+        )
+    except Exception as exc:
+        logger.warning("LangGraph resume notice (%s); persisting from pending cache.", exc)
+        resumed = {}
+
+    observations = (resumed.get("extracted_observations") if isinstance(resumed, dict) else None) or pending["observations"]
 
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -1378,6 +1437,9 @@ async def upload_report(
                 gcs_uri=pending["gcs_uri"],
                 observations=observations,
             )
+        analytics_report = await _compute_profile_longitudinal_analytics(
+            conn, payload.confirmed_profile_id, account_id
+        )
 
     _PENDING_UPLOADS.pop(payload.thread_id, None)
 
@@ -1391,6 +1453,7 @@ async def upload_report(
         "inserted_observations": inserted,
         "updated_observations": updated,
         "observations": observations,
+        "analytics_report": analytics_report,
     }
 
 
