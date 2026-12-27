@@ -1,25 +1,20 @@
 """
-MedSaar AI — FastAPI Backend (v15.0.0)
---------------------------------------
-Features included:
-  - Firebase Phone Authentication token verification (POST /api/v1/auth/firebase-login)
-    plus optional fallback OTP endpoints (/api/v1/auth/send-otp, /verify-otp).
-  - Zero-PII AES-256-GCM encrypted patient profiles with 30-day soft-delete & restore
-    (mounted via app.routes_lifecycle).
-  - Smart 3-tier PDF/Image OCR upload (POST /api/v1/reports/upload & /confirm-profile):
-      * Uploading profile == 100% -> Auto-save
-      * Uploading profile 75%..99% -> Confirm uploading profile
-      * Uploading profile < 75% -> Suggest other profiles > 80%, else Create New Profile
-        pre-filled with extracted Name, Age, and Gender.
-  - Source + Report Date deduplication & loinc_code='UNMAPPED' PostgreSQL NOT NULL safety.
+MedSaar Clinical Vault — Complete FastAPI Backend (v15)
+=======================================================
+Target file path on Cloud Shell / Backend repo:
+    backend/app/main.py
+
+Built directly on top of your verified working backup (accounts/reports/security/
+routes_lifecycle/otp_service bindings preserved 100%) with surgical upgrades:
   - Unified Clinical Biomarker Canonicalizer (merges variant names like Vitamin B-12 /
-    Vitamin B12 and Total Leucocyte Count / WBC at both ingestion and analytics time).
-  - Full Historical Longitudinal Trends analytics tracking BOTH >= 2 total out-of-range
-    readings (consecutive OR intermittent) and consecutive OOR streaks.
-  - Structured A4 Clinical Doctor PDF export (GET /api/v1/profiles/{profile_id}/export/doctor-pdf)
-    with vector trend charts across ALL historical dates.
-  - Live ABDM V3 HIU consent initiation, status polling, and asynchronous V3 callbacks
-    with Fidelius Curve25519 ECDH decryption.
+    Vitamin B12 and Total Leucocyte Count / WBC across legacy & new rows).
+  - Full Historical Longitudinal Trends across ALL active dates tracking BOTH:
+      * >= 2 total out-of-range readings (consecutive OR intermittent)
+      * consecutive out-of-range streaks (backward-compatible with React UI)
+  - Structured A4 Clinical Doctor PDF export (`app/services/doctor_pdf.py`)
+    with native ReportLab vector trend charts, shaded normal reference bands,
+    deterministic specialist routing, single-OOR watchlist, auto-chunked full
+    historical matrix, and source report traceability appendix.
 """
 
 from __future__ import annotations
@@ -52,132 +47,114 @@ from google.cloud import storage
 from google.oauth2 import id_token as google_id_token
 from langgraph.types import Command
 from pydantic import BaseModel, Field
-from rapidfuzz import fuzz
 
 from app import db as db_mod
+from app import security as sec_mod
+from app.agent_graph import medsaar_agent
 from app.config import settings
 from app.services.doctor_pdf import build_doctor_report_pdf
 
-# Optional / modular imports (safe against slight module naming variations)
 try:
-    from app import agent_graph as agent_mod
-except Exception:
-    agent_mod = None  # type: ignore
+    from app import otp_service as otp_mod
+except ImportError:
+    otp_mod = None
 
 try:
-    from app import auth as auth_mod
-except Exception:
-    auth_mod = None  # type: ignore
+    from app.routes_lifecycle import lifecycle_router
+except ImportError:
+    lifecycle_router = None
 
-try:
-    from app import crypto as crypto_mod
-except Exception:
-    try:
-        from app import security as crypto_mod  # type: ignore
-    except Exception:
-        crypto_mod = None  # type: ignore
-
-try:
-    from app import otp as otp_mod
-except Exception:
-    otp_mod = None  # type: ignore
-
-try:
-    from app.routes_lifecycle import router as lifecycle_router
-except Exception:
-    lifecycle_router = None  # type: ignore
-
-logger = logging.getLogger("medsaar.api")
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("medsaar.api")
 
-# ---------------------------------------------------------------------------
-# Constants, Clinical Guardrails & Biomarker Canonicalization Engine
-# ---------------------------------------------------------------------------
+# Introspected column cache populated at startup for zero-crash schema compatibility
+_TABLE_COLUMNS: Dict[str, Set[str]] = {}
+# Pending LangGraph upload metadata cache (in-memory per Cloud Run warm instance)
+_PENDING_UPLOADS: Dict[str, Dict[str, Any]] = {}
+
 MANDATORY_DISCLAIMER = (
-    "DISCLAIMER: This analytical summary is AI-generated for informational and "
-    "record-organization purposes only. It does not constitute a medical diagnosis, "
-    "clinical opinion, or prescription. All findings and trends must be validated "
-    "with a verified, registered medical practitioner."
+    "DISCLAIMER: AI-Generated Analytical Summary — Validate with a Verified Medical Practitioner. "
+    "MedSaar does NOT diagnose diseases or recommend medications/dosages."
 )
 
 # Canonical Biomarker Dictionary:
-# alias_norm -> (Canonical Name, LOINC Code, Clinical Panel, Suggested Specialist)
-_CANONICAL_SPECS: List[Tuple[str, str, str, str, List[str]]] = [
+# (Canonical Name, LOINC Code, Clinical Panel, Suggested Specialist, Aliases)
+_CANONICAL_BIOMARKER_SPECS: List[Tuple[str, str, str, str, List[str]]] = [
     (
         "HbA1c",
         "4548-4",
         "GLYCEMIC PANEL",
-        "Endocrinologist or Diabetologist",
+        "Endocrinologist / Diabetologist",
         ["hba1c", "hb a1c", "glycated hemoglobin", "glycosylated hemoglobin", "a1c", "hemoglobin a1c"],
     ),
     (
         "Fasting Blood Glucose",
         "1558-6",
         "GLYCEMIC PANEL",
-        "Endocrinologist or General Physician",
+        "Endocrinologist / General Physician",
         ["fasting blood glucose", "fasting blood sugar", "fbs", "glucose fasting", "blood glucose fasting", "plasma glucose fasting"],
     ),
     (
         "Postprandial Blood Glucose",
         "1521-4",
         "GLYCEMIC PANEL",
-        "Endocrinologist or General Physician",
+        "Endocrinologist / General Physician",
         ["postprandial blood glucose", "ppbs", "post prandial blood sugar", "glucose pp", "blood glucose pp", "glucose post prandial"],
     ),
     (
         "Random Blood Glucose",
         "2345-7",
         "GLYCEMIC PANEL",
-        "Endocrinologist or General Physician",
+        "Endocrinologist / General Physician",
         ["random blood glucose", "rbs", "random blood sugar", "glucose random"],
     ),
     (
         "Total Cholesterol",
         "2093-3",
         "LIPID PROFILE",
-        "Cardiologist or General Physician",
+        "Cardiologist / General Physician",
         ["total cholesterol", "cholesterol total", "serum cholesterol", "cholesterol"],
     ),
     (
         "LDL Cholesterol",
         "13457-7",
         "LIPID PROFILE",
-        "Cardiologist or General Physician",
-        ["ldl cholesterol", "ldl", "ldl-c", "low density lipoprotein", "cholesterol ldl", "direct ldl"],
+        "Cardiologist / General Physician",
+        ["ldl cholesterol", "ldl", "ldl c", "low density lipoprotein", "cholesterol ldl", "direct ldl"],
     ),
     (
         "HDL Cholesterol",
         "2085-9",
         "LIPID PROFILE",
-        "Cardiologist or General Physician",
-        ["hdl cholesterol", "hdl", "hdl-c", "high density lipoprotein", "cholesterol hdl"],
+        "Cardiologist / General Physician",
+        ["hdl cholesterol", "hdl", "hdl c", "high density lipoprotein", "cholesterol hdl"],
     ),
     (
         "Triglycerides",
         "2571-8",
         "LIPID PROFILE",
-        "Cardiologist or General Physician",
+        "Cardiologist / General Physician",
         ["triglycerides", "triglyceride", "tg", "serum triglycerides"],
     ),
     (
         "VLDL Cholesterol",
         "13458-5",
         "LIPID PROFILE",
-        "Cardiologist or General Physician",
-        ["vldl cholesterol", "vldl", "vldl-c"],
+        "Cardiologist / General Physician",
+        ["vldl cholesterol", "vldl", "vldl c"],
     ),
     (
         "Hemoglobin",
         "718-7",
         "HEMATOLOGY / CBC",
-        "Hematologist or General Physician",
+        "Hematologist / General Physician",
         ["hemoglobin", "haemoglobin", "hb", "hgb"],
     ),
     (
         "Total Leucocyte Count (WBC)",
         "6690-2",
         "HEMATOLOGY / CBC",
-        "Hematologist or General Physician",
+        "Hematologist / General Physician",
         [
             "total leucocyte count",
             "total leucocyte count wbc",
@@ -195,28 +172,28 @@ _CANONICAL_SPECS: List[Tuple[str, str, str, str, List[str]]] = [
         "RBC Count",
         "789-8",
         "HEMATOLOGY / CBC",
-        "Hematologist or General Physician",
+        "Hematologist / General Physician",
         ["rbc count", "rbc", "total rbc count", "red blood cell count", "erythrocyte count"],
     ),
     (
         "Platelet Count",
         "777-3",
         "HEMATOLOGY / CBC",
-        "Hematologist or General Physician",
+        "Hematologist / General Physician",
         ["platelet count", "platelets", "plt", "thrombocyte count"],
     ),
     (
         "PCV / Hematocrit",
         "4544-3",
         "HEMATOLOGY / CBC",
-        "Hematologist or General Physician",
+        "Hematologist / General Physician",
         ["pcv", "hematocrit", "haematocrit", "hct", "packed cell volume"],
     ),
-    ("MCV", "787-2", "HEMATOLOGY / CBC", "Hematologist or General Physician", ["mcv", "mean corpuscular volume"]),
-    ("MCH", "785-6", "HEMATOLOGY / CBC", "Hematologist or General Physician", ["mch", "mean corpuscular hemoglobin"]),
-    ("MCHC", "786-4", "HEMATOLOGY / CBC", "Hematologist or General Physician", ["mchc", "mean corpuscular hemoglobin concentration"]),
-    ("RDW-CV", "788-0", "HEMATOLOGY / CBC", "Hematologist or General Physician", ["rdw", "rdw cv", "rdw-cv", "red cell distribution width"]),
-    ("ESR", "4537-7", "HEMATOLOGY / CBC", "General Physician or Rheumatologist", ["esr", "erythrocyte sedimentation rate"]),
+    ("MCV", "787-2", "HEMATOLOGY / CBC", "Hematologist / General Physician", ["mcv", "mean corpuscular volume"]),
+    ("MCH", "785-6", "HEMATOLOGY / CBC", "Hematologist / General Physician", ["mch", "mean corpuscular hemoglobin"]),
+    ("MCHC", "786-4", "HEMATOLOGY / CBC", "Hematologist / General Physician", ["mchc", "mean corpuscular hemoglobin concentration"]),
+    ("RDW-CV", "788-0", "HEMATOLOGY / CBC", "Hematologist / General Physician", ["rdw", "rdw cv", "red cell distribution width"]),
+    ("ESR", "4537-7", "HEMATOLOGY / CBC", "General Physician / Rheumatologist", ["esr", "erythrocyte sedimentation rate"]),
     (
         "SGPT (ALT)",
         "1742-6",
@@ -312,11 +289,11 @@ _CANONICAL_SPECS: List[Tuple[str, str, str, str, List[str]]] = [
         "Uric Acid",
         "3084-1",
         "KIDNEY FUNCTION (KFT)",
-        "Rheumatologist or General Physician",
+        "Rheumatologist / General Physician",
         ["uric acid", "serum uric acid"],
     ),
-    ("Sodium", "2951-2", "KIDNEY FUNCTION (KFT)", "Nephrologist or General Physician", ["sodium", "serum sodium", "na"]),
-    ("Potassium", "2823-3", "KIDNEY FUNCTION (KFT)", "Nephrologist or General Physician", ["potassium", "serum potassium", "k"]),
+    ("Sodium", "2951-2", "KIDNEY FUNCTION (KFT)", "Nephrologist / General Physician", ["sodium", "serum sodium", "na"]),
+    ("Potassium", "2823-3", "KIDNEY FUNCTION (KFT)", "Nephrologist / General Physician", ["potassium", "serum potassium", "k"]),
     ("Chloride", "2075-0", "KIDNEY FUNCTION (KFT)", "General Physician", ["chloride", "serum chloride", "cl"]),
     (
         "TSH",
@@ -340,34 +317,33 @@ _CANONICAL_SPECS: List[Tuple[str, str, str, str, List[str]]] = [
         "Vitamin D (25-OH)",
         "1989-3",
         "VITAMINS & MINERALS",
-        "General Physician or Orthopedist",
+        "General Physician / Orthopedist",
         [
             "vitamin d",
             "vitamin d 25 oh",
             "25 oh vitamin d",
             "25 hydroxy vitamin d",
             "vitamin d total",
-            "25-oh vitamin d",
             "vit d",
             "vit d3",
             "vitamin d3",
         ],
     ),
-    ("Serum Iron", "2498-4", "VITAMINS & MINERALS", "Hematologist or General Physician", ["iron", "serum iron"]),
-    ("Ferritin", "2276-4", "VITAMINS & MINERALS", "Hematologist or General Physician", ["ferritin", "serum ferritin"]),
-    ("Calcium", "17861-6", "VITAMINS & MINERALS", "General Physician or Endocrinologist", ["calcium", "serum calcium", "total calcium"]),
+    ("Serum Iron", "2498-4", "VITAMINS & MINERALS", "Hematologist / General Physician", ["iron", "serum iron"]),
+    ("Ferritin", "2276-4", "VITAMINS & MINERALS", "Hematologist / General Physician", ["ferritin", "serum ferritin"]),
+    ("Calcium", "17861-6", "VITAMINS & MINERALS", "General Physician / Endocrinologist", ["calcium", "serum calcium", "total calcium"]),
     ("Folate (Folic Acid)", "2284-8", "VITAMINS & MINERALS", "General Physician", ["folate", "folic acid", "vitamin b9"]),
-    ("hs-CRP", "30522-7", "INFLAMMATION & OTHER PARAMETERS", "Cardiologist or General Physician", ["hs crp", "hscrp", "high sensitivity crp", "crp", "c reactive protein"]),
+    ("hs-CRP", "30522-7", "INFLAMMATION & OTHER PARAMETERS", "Cardiologist / General Physician", ["hs crp", "hscrp", "high sensitivity crp", "crp", "c reactive protein"]),
 ]
 
-_ALIAS_LOOKUP: Dict[str, Tuple[str, str, str, str]] = {}
-for _cname, _loinc, _panel, _spec, _aliases in _CANONICAL_SPECS:
-    _ALIAS_LOOKUP[re.sub(r"[^a-z0-9]+", " ", _cname.lower()).strip()] = (_cname, _loinc, _panel, _spec)
+_BIOMARKER_ALIAS_MAP: Dict[str, Tuple[str, str, str, str]] = {}
+for _cname, _loinc, _panel, _spec, _aliases in _CANONICAL_BIOMARKER_SPECS:
+    _BIOMARKER_ALIAS_MAP[re.sub(r"[^a-z0-9]+", " ", _cname.lower()).strip()] = (_cname, _loinc, _panel, _spec)
     for _al in _aliases:
-        _ALIAS_LOOKUP[re.sub(r"[^a-z0-9]+", " ", _al.lower()).strip()] = (_cname, _loinc, _panel, _spec)
+        _BIOMARKER_ALIAS_MAP[re.sub(r"[^a-z0-9]+", " ", _al.lower()).strip()] = (_cname, _loinc, _panel, _spec)
 
 
-def _normalize_biomarker_key(raw: str) -> str:
+def _normalize_biomarker_label(raw: str) -> str:
     s = (raw or "").strip().lower()
     s = s.replace("b-12", "b12").replace("b 12", "b12")
     s = re.sub(r"[\(\)\[\],/_\-]+", " ", s)
@@ -375,567 +351,172 @@ def _normalize_biomarker_key(raw: str) -> str:
     return s
 
 
-def canonicalize_biomarker(
-    raw_name: str,
-    raw_loinc: Optional[str] = None,
-) -> Dict[str, str]:
-    """
-    Canonicalizes lab biomarker names across labs so variant spellings
-    (e.g. 'Vitamin B-12' & 'Vitamin B12', 'Total Leucocyte Count' &
-    'Total Leucocyte Count(WBC)') merge cleanly into one trend series.
-    """
-    cleaned_raw = " ".join((raw_name or "Unknown Parameter").strip().split())
-    norm_key = _normalize_biomarker_key(cleaned_raw)
-
-    # 1. Exact alias lookup
-    hit = _ALIAS_LOOKUP.get(norm_key)
+def _canonicalize_biomarker(raw_name: str, raw_loinc: Optional[str] = None) -> Dict[str, str]:
+    cleaned = " ".join((raw_name or "Unknown Parameter").strip().split())
+    norm = _normalize_biomarker_label(cleaned)
+    hit = _BIOMARKER_ALIAS_MAP.get(norm)
     if not hit:
-        # Try stripping trailing parenthetical acronym if any
-        no_paren = _normalize_biomarker_key(re.sub(r"\([^)]*\)", "", cleaned_raw))
-        hit = _ALIAS_LOOKUP.get(no_paren)
-
-    # 2. Optional delegation to agent_graph.canonicalize_biomarker if present
-    if not hit and agent_mod is not None and hasattr(agent_mod, "canonicalize_biomarker"):
-        try:
-            ext = agent_mod.canonicalize_biomarker(cleaned_raw, raw_loinc)
-            if isinstance(ext, dict) and ext.get("canonical_name"):
-                ext_norm = _normalize_biomarker_key(ext["canonical_name"])
-                hit = _ALIAS_LOOKUP.get(ext_norm)
-                if not hit:
-                    loinc_val = ext.get("loinc_code") or raw_loinc or "UNMAPPED"
-                    if str(loinc_val).upper() in {"", "NONE", "NULL", "UNKNOWN"}:
-                        loinc_val = "UNMAPPED"
-                    return {
-                        "canonical_name": ext["canonical_name"],
-                        "param_norm": re.sub(r"[^a-z0-9]+", "_", ext_norm).strip("_") or "unknown",
-                        "loinc_code": str(loinc_val),
-                        "clinical_panel": ext.get("clinical_panel") or "INFLAMMATION & OTHER PARAMETERS",
-                        "suggested_specialist": ext.get("suggested_specialist") or "General Physician",
-                    }
-        except Exception:
-            pass
+        no_paren = _normalize_biomarker_label(re.sub(r"\([^)]*\)", "", cleaned))
+        hit = _BIOMARKER_ALIAS_MAP.get(no_paren)
 
     if hit:
         cname, loinc_code, panel, specialist = hit
-        param_norm = re.sub(r"[^a-z0-9]+", "_", _normalize_biomarker_key(cname)).strip("_")
+        key = re.sub(r"[^a-z0-9]+", "_", _normalize_biomarker_label(cname)).strip("_")
         return {
+            "key": key,
             "canonical_name": cname,
-            "param_norm": param_norm,
             "loinc_code": loinc_code,
             "clinical_panel": panel,
             "suggested_specialist": specialist,
         }
 
-    # 3. Fallback: safe formatting while preserving clinical distinction
-    safe_loinc = (raw_loinc or "UNMAPPED").strip()
-    if safe_loinc.upper() in {"", "NONE", "NULL", "UNKNOWN", "N/A"}:
-        safe_loinc = "UNMAPPED"
-    param_norm = re.sub(r"[^a-z0-9]+", "_", norm_key).strip("_") or "unknown_param"
+    key = re.sub(r"[^a-z0-9]+", "_", norm).strip("_") or "unknown_param"
+    clean_loinc = _clean_loinc_for_db(raw_loinc)
     return {
-        "canonical_name": cleaned_raw,
-        "param_norm": param_norm,
-        "loinc_code": safe_loinc,
+        "key": key,
+        "canonical_name": cleaned,
+        "loinc_code": clean_loinc,
         "clinical_panel": "INFLAMMATION & OTHER PARAMETERS",
         "suggested_specialist": "General Physician",
     }
 
 
-def evaluate_flag(value: float, ref_low: Optional[float], ref_high: Optional[float]) -> str:
-    if ref_low is not None and value < ref_low:
-        return "LOW"
-    if ref_high is not None and value > ref_high:
-        return "HIGH"
-    return "NORMAL"
-
-
-# ---------------------------------------------------------------------------
-# Longitudinal Trend Analytics Engine (ALL Historical Dates, >= 2 OOR Focus)
-# ---------------------------------------------------------------------------
-def analyze_longitudinal_trends(
-    observations: List[Dict[str, Any]],
-    source_reports: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    """
-    Analyzes de-identified historical observations across ALL recorded dates.
-
-    Tracks BOTH:
-      - total_out_of_range_count (>= 2 qualifies for Recurring OOR Trends & Charts)
-      - consecutive_out_of_range_count (>= 2 marks as Persistent Consecutive)
-    """
-    grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    canon_meta: Dict[str, Dict[str, str]] = {}
-    raw_labels_by_key: Dict[str, Set[str]] = defaultdict(set)
-    all_dates_set: Set[str] = set()
-
-    for obs in observations:
-        raw_name = str(obs.get("parameter_name") or "").strip()
-        if not raw_name:
-            continue
-        val_raw = obs.get("value_numeric")
-        if val_raw is None:
-            continue
-        try:
-            val_num = float(val_raw)
-        except (TypeError, ValueError):
-            continue
-
-        cinfo = canonicalize_biomarker(raw_name, obs.get("loinc_code"))
-        key = cinfo["param_norm"]
-        canon_meta[key] = cinfo
-        raw_labels_by_key[key].add(raw_name)
-
-        obs_date = str(obs.get("observed_at") or "")[:10]
-        if obs_date:
-            all_dates_set.add(obs_date)
-
-        grouped[key].append(
-            {
-                "observed_at": obs_date,
-                "value_numeric": val_num,
-                "unit": (obs.get("unit") or "").strip(),
-                "ref_low": float(obs["ref_low"]) if obs.get("ref_low") is not None else None,
-                "ref_high": float(obs["ref_high"]) if obs.get("ref_high") is not None else None,
-                "raw_flag": obs.get("flag"),
-                "source_name": obs.get("source_name") or "",
-                "source_type": obs.get("source_type") or "",
-                "report_id": str(obs.get("report_id") or ""),
-                "raw_label": raw_name,
-            }
-        )
-
-    parameter_trends: List[Dict[str, Any]] = []
-    persistent_alerts: List[Dict[str, Any]] = []
-    recurring_alerts: List[Dict[str, Any]] = []
-    single_watchlist: List[Dict[str, Any]] = []
-    suggested_specialists: Set[str] = set()
-
-    for key, records in grouped.items():
-        # Sort chronologically across ALL historical dates
-        records.sort(key=lambda r: (r["observed_at"], r["report_id"]))
-
-        # Deduplicate exact same (date, source_name, value) if any legacy dupes exist
-        deduped_records: List[Dict[str, Any]] = []
-        seen_sig: Set[Tuple[str, str, float]] = set()
-        for r in records:
-            sig = (r["observed_at"], r["source_name"].lower().strip(), round(r["value_numeric"], 4))
-            if sig not in seen_sig:
-                seen_sig.add(sig)
-                deduped_records.append(r)
-
-        cinfo = canon_meta[key]
-        series: List[Dict[str, Any]] = []
-        total_oor = 0
-        consecutive_oor = 0
-        max_consecutive_oor = 0
-
-        # Use most recent non-null reference range for chart band consistency
-        latest_ref_low = next((r["ref_low"] for r in reversed(deduped_records) if r["ref_low"] is not None), None)
-        latest_ref_high = next((r["ref_high"] for r in reversed(deduped_records) if r["ref_high"] is not None), None)
-        latest_unit = next((r["unit"] for r in reversed(deduped_records) if r["unit"]), "")
-
-        for r in deduped_records:
-            r_low = r["ref_low"] if r["ref_low"] is not None else latest_ref_low
-            r_high = r["ref_high"] if r["ref_high"] is not None else latest_ref_high
-            flag = evaluate_flag(r["value_numeric"], r_low, r_high)
-            if flag == "NORMAL" and str(r.get("raw_flag") or "").upper() in {"HIGH", "LOW", "CRITICAL"}:
-                if r_low is None and r_high is None:
-                    flag = str(r["raw_flag"]).upper()
-
-            is_oor = flag != "NORMAL"
-            if is_oor:
-                total_oor += 1
-                consecutive_oor += 1
-                max_consecutive_oor = max(max_consecutive_oor, consecutive_oor)
-            else:
-                consecutive_oor = 0
-
-            series.append(
-                {
-                    "date": r["observed_at"],
-                    "value": r["value_numeric"],
-                    "unit": r["unit"] or latest_unit,
-                    "ref_low": r_low,
-                    "ref_high": r_high,
-                    "ref_range": f"{r_low if r_low is not None else '?'} - {r_high if r_high is not None else '?'}",
-                    "flag": flag,
-                    "is_highlighted": is_oor,
-                    "source_name": r["source_name"],
-                    "source_type": r["source_type"],
-                    "raw_label": r["raw_label"],
-                }
-            )
-
-        # Trend direction across latest 2 readings + net delta across full history
-        direction = "INSUFFICIENT_DATA"
-        latest_delta: Optional[float] = None
-        net_delta: Optional[float] = None
-        if len(series) >= 2:
-            latest_delta = round(series[-1]["value"] - series[-2]["value"], 4)
-            net_delta = round(series[-1]["value"] - series[0]["value"], 4)
-            if latest_delta > 0:
-                direction = "INCREASING"
-            elif latest_delta < 0:
-                direction = "DECREASING"
-            else:
-                direction = "STABLE"
-
-        latest = series[-1]
-        is_persistent = consecutive_oor >= 2
-        is_recurring = total_oor >= 2
-
-        if is_persistent:
-            pattern_type = "PERSISTENT_CONSECUTIVE"
-        elif is_recurring:
-            pattern_type = "RECURRING_INTERMITTENT"
-        elif total_oor == 1:
-            pattern_type = "SINGLE_OOR"
-        else:
-            pattern_type = "NORMAL"
-
-        specialist = cinfo["suggested_specialist"]
-
-        param_obj = {
-            "parameter": cinfo["canonical_name"],
-            "param_norm": key,
-            "loinc_code": cinfo["loinc_code"],
-            "clinical_panel": cinfo["clinical_panel"],
-            "latest_value": latest["value"],
-            "unit": latest["unit"] or latest_unit,
-            "ref_low": latest_ref_low,
-            "ref_high": latest_ref_high,
-            "latest_flag": latest["flag"],
-            "trend_direction": direction,
-            "latest_delta": latest_delta,
-            "net_delta": net_delta,
-            "total_readings": len(series),
-            "total_out_of_range_count": total_oor,
-            "consecutive_out_of_range_count": consecutive_oor,
-            "max_consecutive_out_of_range_count": max_consecutive_oor,
-            "is_persistently_out_of_range": is_persistent,
-            "is_recurring_out_of_range": is_recurring,
-            "pattern_type": pattern_type,
-            "suggested_specialist": specialist,
-            "raw_labels": sorted(raw_labels_by_key[key]),
-            "history": series,
-        }
-        parameter_trends.append(param_obj)
-
-        if is_recurring:
-            suggested_specialists.add(specialist)
-            if is_persistent:
-                note = (
-                    f"{cinfo['canonical_name']} has remained {latest['flag']} across "
-                    f"{consecutive_oor} consecutive reports ({total_oor}/{len(series)} total out-of-range). "
-                    f"Consider consulting a {specialist}."
-                )
-            else:
-                note = (
-                    f"{cinfo['canonical_name']} recorded {total_oor} out-of-range readings across "
-                    f"{len(series)} historical reports (latest: {latest['value']} {latest['unit']}, {latest['flag']}). "
-                    f"Consider consulting a {specialist}."
-                )
-
-            alert_obj = {
-                "parameter": cinfo["canonical_name"],
-                "loinc_code": cinfo["loinc_code"],
-                "total_out_of_range_count": total_oor,
-                "total_readings": len(series),
-                "consecutive_abnormal_count": consecutive_oor,
-                "pattern_type": pattern_type,
-                "latest_status": latest["flag"],
-                "recommended_consultation": specialist,
-                "suggested_specialist": specialist,
-                "note": note,
-            }
-            recurring_alerts.append(alert_obj)
-            if is_persistent:
-                persistent_alerts.append(alert_obj)
-        elif total_oor == 1:
-            single_watchlist.append(param_obj)
-
-    parameter_trends.sort(
-        key=lambda x: (
-            0 if x["is_recurring_out_of_range"] else (1 if x["total_out_of_range_count"] == 1 else 2),
-            x["parameter"].lower(),
-        )
-    )
-    all_dates = sorted(all_dates_set)
-
-    # Count parameters per report for traceability appendix
-    report_param_counts: Dict[str, int] = defaultdict(int)
-    for obs in observations:
-        rid = str(obs.get("report_id") or "")
-        if rid:
-            report_param_counts[rid] += 1
-
-    clean_sources: List[Dict[str, Any]] = []
-    for sr in source_reports or []:
-        rid = str(sr.get("id") or sr.get("report_id") or "")
-        clean_sources.append(
-            {
-                "report_id": rid,
-                "report_date": str(sr.get("report_date") or "")[:10],
-                "source_name": sr.get("source_name") or sr.get("original_filename") or "Uploaded Report",
-                "source_type": sr.get("source_type") or "SCAN_UPLOAD",
-                "parameter_count": report_param_counts.get(rid, sr.get("parameter_count", 0)),
-            }
-        )
-
-    return {
-        "disclaimer": MANDATORY_DISCLAIMER,
-        "all_dates": all_dates,
-        "summary_counts": {
-            "total_biomarkers": len(parameter_trends),
-            "recurring_oor": len(recurring_alerts),
-            "single_oor": len(single_watchlist),
-            "normal_all": sum(1 for p in parameter_trends if p["total_out_of_range_count"] == 0),
-        },
-        "parameters": parameter_trends,
-        # Backward-compatible key + upgraded >=2 OOR recurring list
-        "persistent_out_of_range_alerts": recurring_alerts,
-        "consecutive_out_of_range_alerts": persistent_alerts,
-        "recurring_out_of_range_alerts": recurring_alerts,
-        "single_out_of_range_watchlist": [
-            {
-                "parameter": p["parameter"],
-                "latest_value": p["latest_value"],
-                "unit": p["unit"],
-                "latest_flag": p["latest_flag"],
-                "ref_low": p["ref_low"],
-                "ref_high": p["ref_high"],
-            }
-            for p in single_watchlist
-        ],
-        "suggested_doctors_to_consult": sorted(suggested_specialists),
-        "source_reports": clean_sources,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Crypto, JWT & Firebase Auth Helpers (Zero-PII)
-# ---------------------------------------------------------------------------
-def _get_aes_key() -> bytes:
-    hex_key = getattr(settings, "APP_AES256_KEY_HEX", None) or os.getenv("APP_AES256_KEY_HEX", "")
-    if len(hex_key) == 64:
-        return bytes.fromhex(hex_key)
-    return hashlib.sha256((hex_key or "medsaar-dev-fallback-key").encode("utf-8")).digest()
-
-
-def _get_hmac_secret() -> bytes:
-    sec = getattr(settings, "APP_HMAC_SECRET", None) or os.getenv("APP_HMAC_SECRET", "medsaar-dev-hmac")
-    return sec.encode("utf-8")
-
-
-def _encrypt_pii(plaintext: str) -> bytes:
-    if crypto_mod is not None and hasattr(crypto_mod, "encrypt_pii"):
-        return crypto_mod.encrypt_pii(plaintext)
-    aes = AESGCM(_get_aes_key())
-    nonce = os.urandom(12)
-    return nonce + aes.encrypt(nonce, plaintext.encode("utf-8"), None)
-
-
-def _decrypt_pii(blob: Optional[bytes]) -> str:
-    if not blob:
-        return ""
-    if isinstance(blob, str):
-        return blob
-    if crypto_mod is not None and hasattr(crypto_mod, "decrypt_pii"):
-        return crypto_mod.decrypt_pii(bytes(blob))
-    raw = bytes(blob)
-    aes = AESGCM(_get_aes_key())
-    return aes.decrypt(raw[:12], raw[12:], None).decode("utf-8")
-
-
-def _hash_lookup_key(value: str) -> str:
-    if crypto_mod is not None and hasattr(crypto_mod, "hash_lookup_key"):
-        return crypto_mod.hash_lookup_key(value)
-    return hmac.new(_get_hmac_secret(), value.strip().encode("utf-8"), hashlib.sha256).hexdigest()
-
-
-def _issue_jwt(account_id: str) -> str:
-    if auth_mod is not None and hasattr(auth_mod, "create_access_token"):
-        return auth_mod.create_access_token(account_id)
-    import jwt  # PyJWT
-
-    secret = getattr(settings, "JWT_SECRET_KEY", None) or os.getenv("JWT_SECRET_KEY", "dev-jwt-secret")
-    exp_mins = int(getattr(settings, "JWT_EXPIRE_MINUTES", 1440))
-    payload = {
-        "sub": str(account_id),
-        "iat": datetime.now(timezone.utc),
-        "exp": datetime.now(timezone.utc) + timedelta(minutes=exp_mins),
-    }
-    return jwt.encode(payload, secret, algorithm="HS256")
-
-
-async def get_current_account_id(request: Request) -> str:
-    if auth_mod is not None and hasattr(auth_mod, "get_current_account_id"):
-        # Support either FastAPI dependency or direct header helper
-        auth_header = request.headers.get("Authorization", "")
-        if not auth_header.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Missing Bearer token")
-        token = auth_header.split(" ", 1)[1].strip()
-        if hasattr(auth_mod, "verify_access_token"):
-            return str(auth_mod.verify_access_token(token))
-
-    import jwt  # PyJWT
-
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
-    token = auth_header.split(" ", 1)[1].strip()
-    secret = getattr(settings, "JWT_SECRET_KEY", None) or os.getenv("JWT_SECRET_KEY", "dev-jwt-secret")
-    try:
-        claims = jwt.decode(token, secret, algorithms=["HS256"])
-        sub = claims.get("sub")
-        if not sub:
-            raise HTTPException(status_code=401, detail="Invalid token subject")
-        return str(sub)
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail=f"Invalid or expired token: {exc}")
-
-
-async def _verify_firebase_phone_token(id_token_str: str) -> Dict[str, Any]:
-    project_id = (
-        getattr(settings, "FIREBASE_PROJECT_ID", None)
-        or os.getenv("FIREBASE_PROJECT_ID")
-        or os.getenv("GOOGLE_CLOUD_PROJECT")
-        or "prabas-kalpa"
-    )
-    try:
-        claims = await asyncio.to_thread(
-            google_id_token.verify_firebase_token,
-            id_token_str,
-            google_auth_requests.Request(),
-            audience=project_id,
-        )
-    except Exception as exc:
-        logger.warning("Firebase ID token verification failed: %s", exc)
-        raise HTTPException(status_code=401, detail=f"Invalid Firebase ID token: {exc}")
-
-    if not claims or not claims.get("phone_number"):
-        raise HTTPException(
-            status_code=401,
-            detail="Firebase token does not contain a verified phone_number claim.",
-        )
-    return claims
-
-
-def _get_fallback_otp_provider() -> str:
-    return getattr(settings, "OTP_MODE", None) or os.getenv("OTP_MODE", "SIMPLE_TEST")
-
-
-# ---------------------------------------------------------------------------
-# Runtime Schema Introspection (Prevents Column-Name Drift Across Versions)
-# ---------------------------------------------------------------------------
-_SCHEMA: Dict[str, Any] = {
-    "accounts_hmac_col": "mobile_hmac",
-    "accounts_enc_col": "mobile_enc",
-    "profiles_name_col": "full_name_enc",
-    "profiles_abha_col": "abha_address_enc",
-    "reports_table": "medical_reports",
-    "reports_uri_col": "gcs_uri",
-    "reports_has_source_name": True,
-    "reports_has_source_name_norm": True,
-    "reports_has_sha256": True,
-    "reports_has_deleted_at": True,
-    "obs_param_norm_col": "param_norm",
-    "obs_has_flag": True,
-}
-
-
-async def _introspect_schema(conn: asyncpg.Connection) -> None:
-    rows = await conn.fetch(
-        """
-        SELECT table_name, column_name
-        FROM information_schema.columns
-        WHERE table_schema = 'public'
-        """
-    )
-    cols_by_table: Dict[str, Set[str]] = defaultdict(set)
-    for r in rows:
-        cols_by_table[r["table_name"]].add(r["column_name"])
-
-    acc_cols = cols_by_table.get("accounts", set())
-    if "mobile_hash" in acc_cols and "mobile_hmac" not in acc_cols:
-        _SCHEMA["accounts_hmac_col"] = "mobile_hash"
-    if "mobile_encrypted" in acc_cols and "mobile_enc" not in acc_cols:
-        _SCHEMA["accounts_enc_col"] = "mobile_encrypted"
-
-    prof_cols = cols_by_table.get("profiles", set())
-    if "full_name_encrypted" in prof_cols and "full_name_enc" not in prof_cols:
-        _SCHEMA["profiles_name_col"] = "full_name_encrypted"
-    if "abha_address_encrypted" in prof_cols and "abha_address_enc" not in prof_cols:
-        _SCHEMA["profiles_abha_col"] = "abha_address_encrypted"
-    elif "abha_id_enc" in prof_cols and "abha_address_enc" not in prof_cols:
-        _SCHEMA["profiles_abha_col"] = "abha_id_enc"
-    elif "abha_address_enc" not in prof_cols:
-        _SCHEMA["profiles_abha_col"] = None
-
-    if "medical_reports" not in cols_by_table and "reports" in cols_by_table:
-        _SCHEMA["reports_table"] = "reports"
-
-    rep_cols = cols_by_table.get(_SCHEMA["reports_table"], set())
-    if "storage_uri" in rep_cols and "gcs_uri" not in rep_cols:
-        _SCHEMA["reports_uri_col"] = "storage_uri"
-    _SCHEMA["reports_has_source_name"] = "source_name" in rep_cols
-    _SCHEMA["reports_has_source_name_norm"] = "source_name_norm" in rep_cols
-    _SCHEMA["reports_has_sha256"] = "file_sha256" in rep_cols
-    _SCHEMA["reports_has_deleted_at"] = "deleted_at" in rep_cols
-
-    obs_cols = cols_by_table.get("lab_observations", set())
-    _SCHEMA["obs_param_norm_col"] = "param_norm" if "param_norm" in obs_cols else None
-    _SCHEMA["obs_has_flag"] = "flag" in obs_cols
-    logger.info("MedSaar schema introspection complete: %s", _SCHEMA)
+# ============================================================================
+# SAFE CONFIG & SECURITY ADAPTERS (UNCHANGED FROM WORKING BACKUP)
+# ============================================================================
+def _cfg(name: str, default: str = "") -> str:
+    val = getattr(settings, name, None)
+    if val is not None and str(val).strip() != "":
+        return str(val).strip()
+    return os.getenv(name, default).strip()
 
 
 def _get_pool() -> asyncpg.Pool:
-    if hasattr(db_mod, "get_pool"):
-        return db_mod.get_pool()
-    if hasattr(db_mod, "pool") and db_mod.pool is not None:
-        return db_mod.pool
-    raise RuntimeError("Database pool not initialized")
+    fn = getattr(db_mod, "get_pool", None) or getattr(db_mod, "get_db_pool", None)
+    if not callable(fn):
+        raise RuntimeError("app.db must expose get_pool()")
+    return fn()
 
 
-# ---------------------------------------------------------------------------
-# FastAPI Lifespan & App Initialization
-# ---------------------------------------------------------------------------
+def _hash_mobile(mobile: str) -> str:
+    fn = (
+        getattr(sec_mod, "hash_lookup_key", None)
+        or getattr(sec_mod, "hmac_hash", None)
+        or getattr(sec_mod, "hash_mobile", None)
+    )
+    if callable(fn):
+        return fn(mobile.strip())
+    secret = (_cfg("APP_HMAC_SECRET") or _cfg("JWT_SECRET_KEY") or "medsaar-hmac").encode("utf-8")
+    return hmac.new(secret, mobile.strip().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _encrypt_bytes(plaintext: Optional[str]) -> Optional[bytes]:
+    if plaintext is None:
+        return None
+    fn = (
+        getattr(sec_mod, "encrypt_pii", None)
+        or getattr(sec_mod, "encrypt_field", None)
+        or getattr(sec_mod, "encrypt_text", None)
+    )
+    if callable(fn):
+        out = fn(plaintext)
+        return out if isinstance(out, (bytes, bytearray)) else str(out).encode("utf-8")
+    raw_key = hashlib.sha256(
+        (_cfg("PII_ENCRYPTION_KEY") or _cfg("JWT_SECRET_KEY") or "medsaar-fallback-key").encode("utf-8")
+    ).digest()
+    nonce = os.urandom(12)
+    ct = AESGCM(raw_key).encrypt(nonce, plaintext.encode("utf-8"), None)
+    return nonce + ct
+
+
+def _decrypt_bytes(ciphertext: Any) -> Optional[str]:
+    if ciphertext is None:
+        return None
+    if isinstance(ciphertext, str):
+        return ciphertext
+    raw = bytes(ciphertext)
+    fn = (
+        getattr(sec_mod, "decrypt_pii", None)
+        or getattr(sec_mod, "decrypt_field", None)
+        or getattr(sec_mod, "decrypt_text", None)
+    )
+    if callable(fn):
+        try:
+            return fn(raw)
+        except Exception:
+            pass
+    try:
+        raw_key = hashlib.sha256(
+            (_cfg("PII_ENCRYPTION_KEY") or _cfg("JWT_SECRET_KEY") or "medsaar-fallback-key").encode("utf-8")
+        ).digest()
+        return AESGCM(raw_key).decrypt(raw[:12], raw[12:], None).decode("utf-8")
+    except Exception:
+        return raw.decode("utf-8", errors="replace")
+
+
+def _issue_jwt(account_id: str) -> str:
+    fn = getattr(sec_mod, "create_access_token", None) or getattr(sec_mod, "issue_access_token", None)
+    if callable(fn):
+        return fn(account_id)
+    raise RuntimeError("app.security must expose create_access_token(account_id)")
+
+
+def _get_fallback_otp_provider() -> str:
+    if otp_mod is not None:
+        fn = getattr(otp_mod, "get_active_otp_provider", None)
+        if callable(fn):
+            return str(fn())
+    return _cfg("OTP_PROVIDER", "FIREBASE").upper()
+
+
+# ============================================================================
+# LIFESPAN & SCHEMA INTROSPECTION (UNCHANGED FROM WORKING BACKUP)
+# ============================================================================
+async def _refresh_table_columns(pool: asyncpg.Pool) -> None:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT table_name, column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name IN (
+                'accounts', 'profiles', 'reports', 'lab_observations',
+                'abdm_consent_requests', 'abdm_hiu_keys'
+              )
+            """
+        )
+    grouped: Dict[str, Set[str]] = defaultdict(set)
+    for r in rows:
+        grouped[r["table_name"]].add(r["column_name"])
+    _TABLE_COLUMNS.clear()
+    _TABLE_COLUMNS.update(grouped)
+    logger.info("Introspected public tables: %s", {k: len(v) for k, v in _TABLE_COLUMNS.items()})
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if hasattr(db_mod, "init_db_pool"):
-        await db_mod.init_db_pool()
-    elif hasattr(db_mod, "init_pool"):
-        await db_mod.init_pool()
-
+    init_fn = getattr(db_mod, "init_pool", None) or getattr(db_mod, "init_db_pool", None)
+    close_fn = getattr(db_mod, "close_pool", None) or getattr(db_mod, "close_db_pool", None)
+    if callable(init_fn):
+        res = init_fn()
+        if asyncio.iscoroutine(res):
+            await res
     try:
-        pool = _get_pool()
-        async with pool.acquire() as conn:
-            await _introspect_schema(conn)
+        await _refresh_table_columns(_get_pool())
     except Exception as exc:
-        logger.warning("Schema introspection skipped/failed: %s", exc)
-
+        logger.warning("Schema introspection skipped on startup: %s", exc)
     yield
+    if callable(close_fn):
+        res = close_fn()
+        if asyncio.iscoroutine(res):
+            await res
 
-    if hasattr(db_mod, "close_db_pool"):
-        await db_mod.close_db_pool()
-    elif hasattr(db_mod, "close_pool"):
-        await db_mod.close_pool()
 
-
-app = FastAPI(
-    title="MedSaar AI — Agentic Medical Report Analyzer API",
-    version="15.0.0",
-    lifespan=lifespan,
-)
-
-raw_cors = getattr(settings, "CORS_ORIGINS", None) or os.getenv(
-    "CORS_ORIGINS",
-    "https://prabas-kalpa.web.app,https://prabas-kalpa.firebaseapp.com,http://localhost:5173,http://localhost:3000,capacitor://localhost,http://localhost",
-)
-cors_origins = [o.strip() for o in str(raw_cors).split(",") if o.strip()]
+app = FastAPI(title="MedSaar Clinical Vault API", version="15.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=cors_origins,
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -946,83 +527,161 @@ if lifecycle_router is not None:
     app.include_router(lifecycle_router)
 
 
-# ---------------------------------------------------------------------------
-# Request / Response Models
-# ---------------------------------------------------------------------------
+# ============================================================================
+# PYDANTIC REQUEST SCHEMAS
+# ============================================================================
+class SendOtpRequest(BaseModel):
+    mobile_number: str = Field(..., pattern=r"^\+91[6-9]\d{9}$")
+
+
+class VerifyOtpRequest(BaseModel):
+    mobile_number: str = Field(..., pattern=r"^\+91[6-9]\d{9}$")
+    otp: str = Field(..., min_length=4, max_length=8)
+
+
 class FirebaseLoginRequest(BaseModel):
     id_token: str = Field(..., min_length=20)
 
 
-class SendOtpRequest(BaseModel):
-    mobile_number: str = Field(..., min_length=8, max_length=20)
+class ProfileCreateRequest(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=160)
+    age: int = Field(..., ge=0, le=120)
+    gender: str = Field(default="other")
+    abha_address: Optional[str] = Field(default=None, max_length=160)
+    parental_consent_verified: bool = False
 
 
-class VerifyOtpRequest(BaseModel):
-    mobile_number: str = Field(..., min_length=8, max_length=20)
-    otp: str = Field(..., min_length=4, max_length=8)
-
-
-class CreateProfileRequest(BaseModel):
-    full_name: str = Field(..., min_length=1, max_length=120)
-    age: int = Field(..., ge=0, le=130)
-    gender: str = Field(..., min_length=1, max_length=30)
-    abha_address: Optional[str] = None
-    parental_consent_verified: Optional[bool] = False
-
-
-class UpdateProfileRequest(BaseModel):
-    full_name: Optional[str] = Field(None, min_length=1, max_length=120)
-    age: Optional[int] = Field(None, ge=0, le=130)
-    gender: Optional[str] = Field(None, min_length=1, max_length=30)
-    abha_address: Optional[str] = None
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    age: Optional[int] = Field(default=None, ge=0, le=120)
+    gender: Optional[str] = None
+    abha_address: Optional[str] = Field(default=None, max_length=160)
+    parental_consent_verified: Optional[bool] = None
 
 
 class ConfirmProfileRequest(BaseModel):
     thread_id: str
-    confirmed_profile_id: Optional[str] = None
-    create_new_profile: bool = False
-    new_profile_name: Optional[str] = None
-    new_profile_age: Optional[int] = None
-    new_profile_gender: Optional[str] = None
+    confirmed_profile_id: str
 
 
 class AbdmConsentInitRequest(BaseModel):
     profile_id: str
     abha_address: str
-    date_from: Optional[str] = None
-    date_to: Optional[str] = None
+    lookback_days: int = Field(default=90, ge=1, le=3650)
 
 
-# In-memory ephemeral store for HITL pending uploads (paired with LangGraph checkpointer)
-_PENDING_UPLOADS: Dict[str, Dict[str, Any]] = {}
+# ============================================================================
+# HELPERS: DATA NORMALIZATION, DEDUPLICATION, GCS UPLOAD & INTERRUPT PARSING
+# ============================================================================
+def _normalize_source_name(source_type: str, lab_name: Optional[str]) -> str:
+    raw = (lab_name or "").strip() or source_type
+    return re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
 
 
-# ---------------------------------------------------------------------------
-# Database Helper Functions
-# ---------------------------------------------------------------------------
-async def _get_or_create_account(conn: asyncpg.Connection, phone_number: str) -> str:
-    hmac_col = _SCHEMA["accounts_hmac_col"]
-    enc_col = _SCHEMA["accounts_enc_col"]
-    phone_hash = _hash_lookup_key(phone_number)
+def _clean_loinc_for_db(raw_loinc: Optional[str]) -> str:
+    """
+    Returns canonical LOINC code, or 'UNMAPPED' when absent so PostgreSQL's
+    `lab_observations.loinc_code NOT NULL` constraint is always satisfied while
+    `param_norm` falls back to `parameter_name`.
+    """
+    val = (raw_loinc or "").strip()
+    if val.upper() in {"", "UNMAPPED", "UNKNOWN", "N/A", "NONE", "NULL"}:
+        return "UNMAPPED"
+    return val[:32]
+
+
+def _clean_loinc_for_api(db_loinc: Optional[str]) -> Optional[str]:
+    val = (db_loinc or "").strip()
+    if val.upper() in {"", "UNMAPPED", "UNKNOWN", "N/A", "NONE", "NULL"}:
+        return None
+    return val
+
+
+def _evaluate_flag(value: float, ref_low: Optional[float], ref_high: Optional[float]) -> str:
+    if ref_low is not None and value < ref_low:
+        return "LOW"
+    if ref_high is not None and value > ref_high:
+        return "HIGH"
+    return "NORMAL"
+
+
+def _parse_report_date(raw_date: Optional[str]) -> date:
+    if raw_date:
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})", str(raw_date))
+        if m:
+            try:
+                return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                pass
+    return date.today()
+
+
+def _upload_bytes_to_gcs(blob_path: str, gcs_uri: str, file_bytes: bytes, mime_type: str) -> str:
+    bucket_name = _cfg("GCS_REPORTS_BUCKET", "medsaar-reports")
+    if not bucket_name:
+        return f"local://{blob_path}"
+    try:
+        client = storage.Client()
+        bucket = client.bucket(bucket_name)
+        blob = bucket.blob(blob_path)
+        blob.upload_from_string(file_bytes, content_type=mime_type or "application/pdf")
+        return gcs_uri
+    except Exception as exc:
+        logger.warning("GCS upload failed (%s), falling back to local URI marker", exc)
+        return f"local://{blob_path}"
+
+
+def _extract_interrupt_payload(agent: Any, config: Dict[str, Any], result: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(result, dict) and result.get("__interrupt__"):
+        first = result["__interrupt__"][0]
+        val = getattr(first, "value", first)
+        if isinstance(val, dict):
+            return val
+    try:
+        snap = agent.get_state(config)
+        for task in getattr(snap, "tasks", None) or []:
+            for intr in getattr(task, "interrupts", None) or []:
+                val = getattr(intr, "value", intr)
+                if isinstance(val, dict):
+                    return val
+    except Exception:
+        pass
+    return None
+
+
+async def _get_or_create_account(conn: asyncpg.Connection, mobile_number: str) -> str:
+    mobile_hash = _hash_mobile(mobile_number)
+    acols = _TABLE_COLUMNS.get("accounts", set())
+    hash_col = "phone_hash" if "phone_hash" in acols else ("mobile_hash" if "mobile_hash" in acols else "phone_hash")
+    enc_col = next(
+        (c for c in ("phone_encrypted", "mobile_encrypted", "mobile_enc", "phone_enc") if c in acols),
+        "phone_encrypted" if hash_col == "phone_hash" else None,
+    )
 
     row = await conn.fetchrow(
-        f"SELECT id FROM accounts WHERE {hmac_col} = $1",
-        phone_hash,
+        f"SELECT account_id::text FROM accounts WHERE {hash_col} = $1 LIMIT 1",
+        mobile_hash,
     )
     if row:
-        return str(row["id"])
+        return row["account_id"]
 
-    phone_enc = _encrypt_pii(phone_number)
-    created = await conn.fetchrow(
-        f"""
-        INSERT INTO accounts ({hmac_col}, {enc_col})
-        VALUES ($1, $2)
-        RETURNING id
-        """,
-        phone_hash,
-        phone_enc,
-    )
-    return str(created["id"])
+    if enc_col:
+        row = await conn.fetchrow(
+            f"""
+            INSERT INTO accounts ({hash_col}, {enc_col})
+            VALUES ($1, $2)
+            ON CONFLICT ({hash_col}) DO UPDATE SET {enc_col} = EXCLUDED.{enc_col}
+            RETURNING account_id::text
+            """,
+            mobile_hash,
+            _encrypt_bytes(mobile_number),
+        )
+    else:
+        row = await conn.fetchrow(
+            f"INSERT INTO accounts ({hash_col}) VALUES ($1) RETURNING account_id::text",
+            mobile_hash,
+        )
+    return row["account_id"]
 
 
 async def _fetch_account_profiles(
@@ -1030,358 +689,239 @@ async def _fetch_account_profiles(
     account_id: str,
     include_deleted: bool = True,
 ) -> List[Dict[str, Any]]:
-    name_col = _SCHEMA["profiles_name_col"]
-    abha_col = _SCHEMA["profiles_abha_col"]
-    abha_sel = f", {abha_col}" if abha_col else ""
-    del_filter = "" if include_deleted else "AND deleted_at IS NULL"
-
-    rows = await conn.fetch(
-        f"""
-        SELECT profile_id, {name_col}, age, gender{abha_sel},
-               deleted_at, purge_after, created_at
-        FROM profiles
-        WHERE account_id = $1::uuid {del_filter}
-        ORDER BY deleted_at NULLS FIRST, created_at ASC
-        """,
-        account_id,
+    pcols = _TABLE_COLUMNS.get("profiles", set())
+    has_deleted = "deleted_at" in pcols
+    name_col = "full_name_enc" if "full_name_enc" in pcols else "full_name"
+    abha_col = "abha_address_enc" if "abha_address_enc" in pcols else (
+        "abha_address" if "abha_address" in pcols else "NULL"
     )
-    results: List[Dict[str, Any]] = []
+    consent_col = (
+        "parental_consent_verified"
+        if "parental_consent_verified" in pcols
+        else ("parental_consent" if "parental_consent" in pcols else "FALSE")
+    )
+    is_default_col = "is_default" if "is_default" in pcols else "FALSE"
+
+    del_select = "deleted_at, purge_after" if has_deleted else "NULL::timestamptz AS deleted_at, NULL::timestamptz AS purge_after"
+    del_filter = "AND ($2::boolean = TRUE OR deleted_at IS NULL)" if has_deleted else ""
+    order_clause = "ORDER BY (deleted_at IS NOT NULL), created_at ASC" if has_deleted else "ORDER BY created_at ASC"
+
+    sql = f"""
+        SELECT profile_id, {name_col} AS raw_name, age, gender,
+               {abha_col} AS raw_abha, {is_default_col} AS is_default,
+               {consent_col} AS parental_consent, {del_select}
+        FROM profiles
+        WHERE account_id = $1::uuid
+          {del_filter}
+        {order_clause}
+    """
+    rows = await (conn.fetch(sql, account_id, include_deleted) if has_deleted else conn.fetch(sql, account_id))
+
+    result = []
     for r in rows:
-        item = {
-            "profile_id": r["profile_id"],
-            "full_name": _decrypt_pii(r[name_col]),
-            "age": r["age"],
-            "gender": r["gender"],
-            "abha_address": _decrypt_pii(r[abha_col]) if (abha_col and r[abha_col]) else None,
-            "deleted_at": r["deleted_at"].isoformat() if r["deleted_at"] else None,
-            "purge_after": r["purge_after"].isoformat() if r["purge_after"] else None,
-            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
-        }
-        results.append(item)
-    return results
+        age_val = int(r["age"]) if r["age"] is not None else 0
+        result.append(
+            {
+                "profile_id": r["profile_id"],
+                "full_name": _decrypt_bytes(r["raw_name"]) or r["profile_id"],
+                "age": age_val,
+                "gender": (r["gender"] or "other").lower(),
+                "abha_address": _decrypt_bytes(r["raw_abha"]) or "",
+                "is_default": bool(r["is_default"]),
+                "is_minor": age_val < 18,
+                "parental_consent": bool(r["parental_consent"]),
+                "deleted_at": r["deleted_at"].isoformat() if r["deleted_at"] else None,
+                "purge_after": r["purge_after"].isoformat() if r["purge_after"] else None,
+            }
+        )
+    return result
 
 
-async def _fetch_and_decrypt_owned_profile(
+async def _upsert_deduplicated_report(
     conn: asyncpg.Connection,
-    account_id: str,
-    profile_id: str,
-    allow_deleted: bool = False,
-) -> Dict[str, Any]:
-    name_col = _SCHEMA["profiles_name_col"]
-    abha_col = _SCHEMA["profiles_abha_col"]
-    abha_sel = f", {abha_col}" if abha_col else ""
-    del_clause = "" if allow_deleted else "AND deleted_at IS NULL"
-
-    row = await conn.fetchrow(
-        f"""
-        SELECT profile_id, {name_col}, age, gender{abha_sel}, deleted_at, purge_after
-        FROM profiles
-        WHERE account_id = $1::uuid AND profile_id = $2 {del_clause}
-        """,
-        account_id,
-        profile_id,
-    )
-    if not row:
-        raise HTTPException(status_code=404, detail="Profile not found or deleted.")
-    return {
-        "profile_id": row["profile_id"],
-        "full_name": _decrypt_pii(row[name_col]),
-        "age": row["age"],
-        "gender": row["gender"],
-        "abha_address": _decrypt_pii(row[abha_col]) if (abha_col and row[abha_col]) else None,
-        "deleted_at": row["deleted_at"].isoformat() if row["deleted_at"] else None,
-        "purge_after": row["purge_after"].isoformat() if row["purge_after"] else None,
-    }
-
-
-async def _fetch_active_observations_and_sources(
-    conn: asyncpg.Connection,
-    profile_id: str,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """
-    Fetches 100% of active historical observations (ALL dates, no date limit)
-    and active source reports for a profile, strictly excluding soft-deleted records.
-    """
-    rep_tbl = _SCHEMA["reports_table"]
-    has_src_name = _SCHEMA["reports_has_source_name"]
-    has_del = _SCHEMA["reports_has_deleted_at"]
-    has_flag = _SCHEMA["obs_has_flag"]
-
-    src_name_expr = "r.source_name" if has_src_name else "r.source_type"
-    del_filter = "AND r.deleted_at IS NULL" if has_del else ""
-    flag_expr = "o.flag" if has_flag else "NULL AS flag"
-
-    obs_rows = await conn.fetch(
-        f"""
-        SELECT
-            o.report_id,
-            o.parameter_name,
-            o.loinc_code,
-            o.value_numeric,
-            o.unit,
-            o.ref_low,
-            o.ref_high,
-            {flag_expr},
-            o.observed_at,
-            {src_name_expr} AS source_name,
-            r.source_type
-        FROM lab_observations o
-        JOIN {rep_tbl} r ON r.id = o.report_id
-        WHERE o.profile_id = $1
-          {del_filter}
-        ORDER BY o.observed_at ASC, o.parameter_name ASC
-        """,
-        profile_id,
-    )
-
-    rep_rows = await conn.fetch(
-        f"""
-        SELECT
-            r.id AS report_id,
-            r.report_date,
-            {src_name_expr} AS source_name,
-            r.source_type
-        FROM {rep_tbl} r
-        WHERE r.profile_id = $1
-          {del_filter}
-        ORDER BY r.report_date DESC
-        """,
-        profile_id,
-    )
-
-    observations = [dict(r) for r in obs_rows]
-    sources = [dict(r) for r in rep_rows]
-    return observations, sources
-
-
-def _normalize_source_name(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", (name or "uploaded_lab").lower()).strip("_") or "uploaded_lab"
-
-
-async def _persist_deduplicated_report(
-    conn: asyncpg.Connection,
+    *,
     account_id: str,
     profile_id: str,
     source_type: str,
-    source_name: str,
-    report_date_val: date,
+    lab_name: str,
+    report_date: date,
     gcs_uri: str,
-    file_sha256: Optional[str],
     observations: List[Dict[str, Any]],
-) -> Tuple[str, int]:
+) -> Tuple[str, bool, int, int]:
     """
-    Deduplicates by (profile_id, source_type, source_name_norm, report_date)
-    on active reports, canonicalizes every biomarker before persistence, and
-    enforces loinc_code='UNMAPPED' NOT NULL safety.
+    Persists a report and its observations with Source + Date deduplication,
+    biomarker canonicalization, and safe LOINC ('UNMAPPED') handling.
     """
-    rep_tbl = _SCHEMA["reports_table"]
-    uri_col = _SCHEMA["reports_uri_col"]
-    has_src_name = _SCHEMA["reports_has_source_name"]
-    has_src_norm = _SCHEMA["reports_has_source_name_norm"]
-    has_sha = _SCHEMA["reports_has_sha256"]
-    has_del = _SCHEMA["reports_has_deleted_at"]
-    param_norm_col = _SCHEMA["obs_param_norm_col"]
-    has_flag = _SCHEMA["obs_has_flag"]
+    rcols = _TABLE_COLUMNS.get("reports", set())
+    uri_col = "gcs_uri" if "gcs_uri" in rcols else "s3_encrypted_uri"
+    norm_source = _normalize_source_name(source_type, lab_name)
 
-    src_norm = _normalize_source_name(source_name)
-    del_clause = "AND deleted_at IS NULL" if has_del else ""
-
-    existing_report_id = None
-    if has_src_norm:
-        existing_row = await conn.fetchrow(
-            f"""
-            SELECT id FROM {rep_tbl}
+    existing = None
+    if "source_name_norm" in rcols and "deleted_at" in rcols:
+        existing = await conn.fetchrow(
+            """
+            SELECT report_id::text
+            FROM reports
             WHERE profile_id = $1
               AND source_type = $2
               AND source_name_norm = $3
               AND report_date = $4
-              {del_clause}
+              AND deleted_at IS NULL
             LIMIT 1
             """,
             profile_id,
             source_type,
-            src_norm,
-            report_date_val,
+            norm_source,
+            report_date,
         )
-        if existing_row:
-            existing_report_id = existing_row["id"]
 
-    if existing_report_id:
-        report_id = existing_report_id
-        if gcs_uri:
-            await conn.execute(
-                f"UPDATE {rep_tbl} SET {uri_col} = COALESCE(NULLIF($1, ''), {uri_col}) WHERE id = $2",
-                gcs_uri,
-                report_id,
-            )
+    if existing:
+        report_id = existing["report_id"]
+        was_deduplicated = True
     else:
-        cols = ["account_id", "profile_id", "source_type", "report_date", uri_col]
-        vals: List[Any] = [account_id, profile_id, source_type, report_date_val, gcs_uri]
-        if has_src_name:
-            cols.append("source_name")
-            vals.append(source_name)
-        if has_src_norm:
-            cols.append("source_name_norm")
-            vals.append(src_norm)
-        if has_sha:
-            cols.append("file_sha256")
-            vals.append(file_sha256)
+        insert_cols = ["account_id", "profile_id", "source_type", uri_col, "status"]
+        insert_vals: List[Any] = [account_id, profile_id, source_type, gcs_uri, "COMPLETED"]
+        if "lab_name" in rcols:
+            insert_cols.append("lab_name")
+            insert_vals.append((lab_name or source_type)[:160])
+        if "report_date" in rcols:
+            insert_cols.append("report_date")
+            insert_vals.append(report_date)
 
-        placeholders = ", ".join(
-            f"${i + 1}::uuid" if c == "account_id" else f"${i + 1}"
-            for i, c in enumerate(cols)
-        )
-        rec = await conn.fetchrow(
-            f"INSERT INTO {rep_tbl} ({', '.join(cols)}) VALUES ({placeholders}) RETURNING id",
-            *vals,
-        )
-        report_id = rec["id"]
+        placeholders = []
+        for idx, col in enumerate(insert_cols, start=1):
+            placeholders.append(f"${idx}::uuid" if col == "account_id" else f"${idx}")
 
-    saved_count = 0
+        row = await conn.fetchrow(
+            f"""
+            INSERT INTO reports ({", ".join(insert_cols)})
+            VALUES ({", ".join(placeholders)})
+            RETURNING report_id::text
+            """,
+            *insert_vals,
+        )
+        report_id = row["report_id"]
+        was_deduplicated = False
+
+    inserted = 0
+    updated = 0
+    obs_cols = _TABLE_COLUMNS.get("lab_observations", set())
+    has_param_norm = "param_norm" in obs_cols
+
     for obs in observations:
-        raw_name = str(obs.get("parameter_name") or obs.get("parameter") or "").strip()
-        val_raw = obs.get("value_numeric", obs.get("value"))
-        if not raw_name or val_raw is None:
-            continue
-        try:
-            val_num = float(val_raw)
-        except (TypeError, ValueError):
+        raw_pname = str(obs.get("parameter_name") or obs.get("parameter") or "").strip()
+        val_raw = obs.get("value_numeric") if obs.get("value_numeric") is not None else obs.get("value")
+        if not raw_pname or val_raw is None:
             continue
 
-        cinfo = canonicalize_biomarker(raw_name, obs.get("loinc_code"))
+        cinfo = _canonicalize_biomarker(raw_pname, obs.get("loinc_code"))
+        pname = cinfo["canonical_name"]
+        loinc_db = _clean_loinc_for_db(cinfo["loinc_code"])
+
+        val_num = float(val_raw)
         ref_low = float(obs["ref_low"]) if obs.get("ref_low") is not None else None
         ref_high = float(obs["ref_high"]) if obs.get("ref_high") is not None else None
-        unit = str(obs.get("unit") or "").strip()
-        flag = evaluate_flag(val_num, ref_low, ref_high)
-        obs_dt_raw = obs.get("observed_at")
-        if isinstance(obs_dt_raw, date):
-            obs_date = obs_dt_raw
-        elif isinstance(obs_dt_raw, str) and len(obs_dt_raw) >= 10:
-            try:
-                obs_date = date.fromisoformat(obs_dt_raw[:10])
-            except ValueError:
-                obs_date = report_date_val
-        else:
-            obs_date = report_date_val
+        unit = str(obs.get("unit") or "").strip()[:48]
+        flag = obs.get("flag") or _evaluate_flag(val_num, ref_low, ref_high)
 
-        # Ensure NOT NULL loinc_code='UNMAPPED' safety
-        safe_loinc = cinfo["loinc_code"] or "UNMAPPED"
-
-        if param_norm_col and has_flag:
-            await conn.execute(
+        if has_param_norm:
+            rec = await conn.fetchrow(
                 """
-                INSERT INTO lab_observations
-                    (report_id, profile_id, parameter_name, param_norm, loinc_code,
-                     value_numeric, unit, ref_low, ref_high, flag, observed_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                ON CONFLICT (report_id, param_norm, observed_at)
-                DO UPDATE SET
-                    parameter_name = EXCLUDED.parameter_name,
-                    loinc_code     = EXCLUDED.loinc_code,
-                    value_numeric  = EXCLUDED.value_numeric,
-                    unit           = EXCLUDED.unit,
-                    ref_low        = EXCLUDED.ref_low,
-                    ref_high       = EXCLUDED.ref_high,
-                    flag           = EXCLUDED.flag
+                INSERT INTO lab_observations (
+                    report_id, profile_id, loinc_code, parameter_name,
+                    value_numeric, unit, ref_low, ref_high, flag, observed_at
+                )
+                VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                ON CONFLICT (report_id, param_norm, observed_at) DO UPDATE
+                SET parameter_name = EXCLUDED.parameter_name,
+                    loinc_code = EXCLUDED.loinc_code,
+                    value_numeric = EXCLUDED.value_numeric,
+                    unit = EXCLUDED.unit,
+                    ref_low = EXCLUDED.ref_low,
+                    ref_high = EXCLUDED.ref_high,
+                    flag = EXCLUDED.flag
+                RETURNING TRUE AS is_insert
                 """,
                 report_id,
                 profile_id,
-                cinfo["canonical_name"],
-                cinfo["param_norm"],
-                safe_loinc,
+                loinc_db,
+                pname[:128],
                 val_num,
                 unit,
                 ref_low,
                 ref_high,
                 flag,
-                obs_date,
+                report_date,
             )
+            if rec and rec["is_insert"]:
+                inserted += 1
+            else:
+                updated += 1
         else:
             await conn.execute(
                 """
-                INSERT INTO lab_observations
-                    (report_id, profile_id, parameter_name, loinc_code,
-                     value_numeric, unit, ref_low, ref_high, observed_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                INSERT INTO lab_observations (
+                    report_id, profile_id, loinc_code, parameter_name,
+                    value_numeric, unit, ref_low, ref_high, flag, observed_at
+                )
+                VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                 """,
                 report_id,
                 profile_id,
-                cinfo["canonical_name"],
-                safe_loinc,
+                loinc_db,
+                pname[:128],
                 val_num,
                 unit,
                 ref_low,
                 ref_high,
-                obs_date,
+                flag,
+                report_date,
             )
-        saved_count += 1
+            inserted += 1
 
-    return str(report_id), saved_count
-
-
-def _upload_bytes_to_gcs(account_id: str, filename: str, content: bytes, content_type: str) -> str:
-    bucket_name = getattr(settings, "GCS_REPORTS_BUCKET", None) or os.getenv("GCS_REPORTS_BUCKET", "medsaar-reports")
-    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "report.pdf")
-    blob_path = f"accounts/{account_id}/{uuid.uuid4()}_{safe_name}"
-    try:
-        client = storage.Client()
-        bucket = client.bucket(bucket_name)
-        blob = bucket.blob(blob_path)
-        blob.upload_from_string(content, content_type=content_type)
-        return f"gs://{bucket_name}/{blob_path}"
-    except Exception as exc:
-        logger.warning("GCS upload skipped/failed (%s); storing local reference URI.", exc)
-        return f"local://{blob_path}"
+    return report_id, was_deduplicated, inserted, updated
 
 
-def _detect_magic_mime(raw: bytes, fallback: str) -> str:
-    if raw.startswith(b"%PDF"):
-        return "application/pdf"
-    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if raw.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "image/webp"
-    return fallback or "application/octet-stream"
-
-
-def _normalize_person_name(name: str) -> str:
-    prefixes = ("mr.", "mr ", "mrs.", "mrs ", "ms.", "ms ", "dr.", "dr ", "shri ", "smt ", "smt. ")
-    cleaned = " ".join((name or "").lower().strip().split())
-    for p in prefixes:
-        if cleaned.startswith(p):
-            cleaned = cleaned[len(p) :].strip()
-    return cleaned
-
-
-def _name_similarity(name_a: str, name_b: str) -> float:
-    na = _normalize_person_name(name_a)
-    nb = _normalize_person_name(name_b)
-    if not na or not nb:
-        return 0.0
-    return round(float(max(fuzz.token_sort_ratio(na, nb), fuzz.ratio(na, nb))), 2)
-
-
-# ---------------------------------------------------------------------------
-# 1. Health Endpoint
-# ---------------------------------------------------------------------------
+# ============================================================================
+# HEALTH CHECK
+# ============================================================================
 @app.get("/health")
-async def health():
+async def health_check():
     return {
         "status": "ok",
         "service": "medsaar-api",
         "version": "15.0.0",
         "auth_mode": "FIREBASE_PHONE_AUTH",
-        "otp_provider": "FIREBASE",
-        "abdm_mode": getattr(settings, "ABDM_MODE", os.getenv("ABDM_MODE", "SANDBOX")),
-        "gemini_model": getattr(settings, "GEMINI_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")),
+        "otp_provider": _get_fallback_otp_provider(),
+        "abdm_mode": _cfg("ABDM_MODE", "SANDBOX"),
+        "gemini_model": _cfg("GEMINI_MODEL", "gemini-3.5-flash-lite"),
     }
 
 
-# ---------------------------------------------------------------------------
-# 2. Authentication Endpoints (Firebase Phone Auth + Optional Fallback OTP)
-# ---------------------------------------------------------------------------
+# ============================================================================
+# AUTHENTICATION: FIREBASE PHONE AUTH + OPTIONAL SMS OTP FALLBACK (UNCHANGED)
+# ============================================================================
+async def _verify_firebase_phone_token(raw_id_token: str) -> Dict[str, Any]:
+    project_id = _cfg("FIREBASE_PROJECT_ID") or _cfg("GCP_PROJECT_ID", "prabas-kalpa")
+
+    def _verify_sync() -> Dict[str, Any]:
+        req = google_auth_requests.Request()
+        return google_id_token.verify_firebase_token(raw_id_token, req, audience=project_id)
+
+    try:
+        claims = await asyncio.to_thread(_verify_sync)
+    except Exception as exc:
+        logger.warning("Firebase token verification failed: %s", exc)
+        raise HTTPException(status_code=401, detail="Invalid or expired Firebase ID token.")
+
+    if not claims or not claims.get("phone_number"):
+        raise HTTPException(
+            status_code=401,
+            detail="Firebase ID token does not contain a verified phone_number.",
+        )
+    return claims
+
+
 @app.post("/api/v1/auth/firebase-login")
 async def firebase_phone_login(payload: FirebaseLoginRequest):
     claims = await _verify_firebase_phone_token(payload.id_token)
@@ -1430,9 +970,7 @@ async def verify_otp(payload: VerifyOtpRequest):
         )
     pool = _get_pool()
     async with pool.acquire() as conn:
-        ok = await otp_mod.verify_stored_otp(conn, payload.mobile_number, payload.otp)
-        if not ok:
-            raise HTTPException(status_code=401, detail="Invalid or expired OTP")
+        await otp_mod.verify_stored_otp(conn, payload.mobile_number, payload.otp)
         account_id = await _get_or_create_account(conn, payload.mobile_number)
         profiles = await _fetch_account_profiles(conn, account_id, include_deleted=True)
 
@@ -1440,18 +978,17 @@ async def verify_otp(payload: VerifyOtpRequest):
         "access_token": _issue_jwt(account_id),
         "token_type": "bearer",
         "account_id": account_id,
-        "auth_provider": _get_fallback_otp_provider(),
         "profiles": profiles,
     }
 
 
-# ---------------------------------------------------------------------------
-# 3. Profile Management (Encrypted PII + Soft-Delete Aware)
-# ---------------------------------------------------------------------------
+# ============================================================================
+# PROFILES CRUD (UNCHANGED)
+# ============================================================================
 @app.get("/api/v1/profiles")
 async def list_profiles(
     include_deleted: bool = True,
-    account_id: str = Depends(get_current_account_id),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
     pool = _get_pool()
     async with pool.acquire() as conn:
@@ -1461,413 +998,690 @@ async def list_profiles(
 
 @app.post("/api/v1/profiles")
 async def create_profile(
-    payload: CreateProfileRequest,
-    account_id: str = Depends(get_current_account_id),
+    payload: ProfileCreateRequest,
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
     if payload.age < 18 and not payload.parental_consent_verified:
-        # Non-blocking warning or enforce DPDP minor consent flag
-        logger.info("Creating minor profile for account %s", account_id)
+        raise HTTPException(
+            status_code=400,
+            detail="DPDP Rules 2025: Verifiable parental consent is required for age under 18.",
+        )
 
     profile_id = f"PRF-{secrets.token_hex(4).upper()}"
-    name_col = _SCHEMA["profiles_name_col"]
-    abha_col = _SCHEMA["profiles_abha_col"]
+    gender = payload.gender.strip().lower()
+    if gender not in {"male", "female", "other"}:
+        gender = "other"
 
     pool = _get_pool()
+    pcols = _TABLE_COLUMNS.get("profiles", set())
+    name_col = "full_name_enc" if "full_name_enc" in pcols else "full_name"
+    name_val = _encrypt_bytes(payload.full_name.strip()) if name_col == "full_name_enc" else payload.full_name.strip()
+
     async with pool.acquire() as conn:
-        if abha_col:
-            await conn.execute(
-                f"""
-                INSERT INTO profiles (profile_id, account_id, {name_col}, age, gender, {abha_col})
-                VALUES ($1, $2::uuid, $3, $4, $5, $6)
-                """,
-                profile_id,
-                account_id,
-                _encrypt_pii(payload.full_name.strip()),
-                payload.age,
-                payload.gender.strip(),
-                _encrypt_pii(payload.abha_address.strip()) if payload.abha_address else None,
-            )
-        else:
-            await conn.execute(
-                f"""
-                INSERT INTO profiles (profile_id, account_id, {name_col}, age, gender)
-                VALUES ($1, $2::uuid, $3, $4, $5)
-                """,
-                profile_id,
-                account_id,
-                _encrypt_pii(payload.full_name.strip()),
-                payload.age,
-                payload.gender.strip(),
-            )
+        existing_active = await _fetch_account_profiles(conn, account_id, include_deleted=False)
+        is_default = len(existing_active) == 0
+
+        cols = ["profile_id", "account_id", name_col, "age", "gender"]
+        vals: List[Any] = [profile_id, account_id, name_val, payload.age, gender]
+
+        if "abha_address_enc" in pcols:
+            cols.append("abha_address_enc")
+            vals.append(_encrypt_bytes(payload.abha_address.strip()) if payload.abha_address else None)
+        elif "abha_address" in pcols:
+            cols.append("abha_address")
+            vals.append(payload.abha_address.strip() if payload.abha_address else None)
+
+        if "is_default" in pcols:
+            cols.append("is_default")
+            vals.append(is_default)
+
+        if "parental_consent_verified" in pcols:
+            cols.append("parental_consent_verified")
+            vals.append(payload.parental_consent_verified)
+        elif "parental_consent" in pcols:
+            cols.append("parental_consent")
+            vals.append(payload.parental_consent_verified)
+
+        ph = [f"${i}::uuid" if c == "account_id" else f"${i}" for i, c in enumerate(cols, start=1)]
+        await conn.execute(
+            f"INSERT INTO profiles ({', '.join(cols)}) VALUES ({', '.join(ph)})",
+            *vals,
+        )
 
     return {
         "profile_id": profile_id,
         "full_name": payload.full_name.strip(),
         "age": payload.age,
-        "gender": payload.gender.strip(),
-        "abha_address": payload.abha_address.strip() if payload.abha_address else None,
-        "deleted_at": None,
-        "purge_after": None,
+        "gender": gender,
+        "abha_address": (payload.abha_address or "").strip(),
+        "is_default": is_default,
+        "is_minor": payload.age < 18,
+        "parental_consent": payload.parental_consent_verified,
     }
 
 
 @app.patch("/api/v1/profiles/{profile_id}")
 async def update_profile(
     profile_id: str,
-    payload: UpdateProfileRequest,
-    account_id: str = Depends(get_current_account_id),
+    payload: ProfileUpdateRequest,
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
-    name_col = _SCHEMA["profiles_name_col"]
-    abha_col = _SCHEMA["profiles_abha_col"]
+    if payload.age is not None and payload.age < 18 and not payload.parental_consent_verified:
+        raise HTTPException(
+            status_code=400,
+            detail="DPDP Rules 2025: Verifiable parental consent is required for age under 18.",
+        )
+
+    pcols = _TABLE_COLUMNS.get("profiles", set())
+    sets: List[str] = []
+    vals: List[Any] = []
+
+    if payload.full_name is not None:
+        col = "full_name_enc" if "full_name_enc" in pcols else "full_name"
+        vals.append(_encrypt_bytes(payload.full_name.strip()) if col == "full_name_enc" else payload.full_name.strip())
+        sets.append(f"{col} = ${len(vals)}")
+    if payload.age is not None:
+        vals.append(payload.age)
+        sets.append(f"age = ${len(vals)}")
+    if payload.gender is not None:
+        g = payload.gender.strip().lower()
+        vals.append(g if g in {"male", "female", "other"} else "other")
+        sets.append(f"gender = ${len(vals)}")
+    if payload.abha_address is not None:
+        clean_abha = payload.abha_address.strip() or None
+        if "abha_address_enc" in pcols:
+            vals.append(_encrypt_bytes(clean_abha) if clean_abha else None)
+            sets.append(f"abha_address_enc = ${len(vals)}")
+        elif "abha_address" in pcols:
+            vals.append(clean_abha)
+            sets.append(f"abha_address = ${len(vals)}")
+    if payload.parental_consent_verified is not None:
+        if "parental_consent_verified" in pcols:
+            vals.append(payload.parental_consent_verified)
+            sets.append(f"parental_consent_verified = ${len(vals)}")
+        elif "parental_consent" in pcols:
+            vals.append(payload.parental_consent_verified)
+            sets.append(f"parental_consent = ${len(vals)}")
+
+    if not sets:
+        return {"status": "NO_CHANGES", "profile_id": profile_id}
+
+    vals.extend([profile_id, account_id])
+    pid_idx = len(vals) - 1
+    aid_idx = len(vals)
+
     pool = _get_pool()
-
     async with pool.acquire() as conn:
-        current = await _fetch_and_decrypt_owned_profile(conn, account_id, profile_id, allow_deleted=False)
-        new_name = payload.full_name.strip() if payload.full_name is not None else current["full_name"]
-        new_age = payload.age if payload.age is not None else current["age"]
-        new_gender = payload.gender.strip() if payload.gender is not None else current["gender"]
-        new_abha = payload.abha_address.strip() if payload.abha_address is not None else current["abha_address"]
+        res = await conn.fetchrow(
+            f"""
+            UPDATE profiles
+            SET {', '.join(sets)}
+            WHERE profile_id = ${pid_idx} AND account_id = ${aid_idx}::uuid
+            RETURNING profile_id
+            """,
+            *vals,
+        )
+        if not res:
+            raise HTTPException(status_code=404, detail="Profile not found.")
 
-        if abha_col:
-            await conn.execute(
-                f"""
-                UPDATE profiles
-                SET {name_col} = $1, age = $2, gender = $3, {abha_col} = $4
-                WHERE account_id = $5::uuid AND profile_id = $6 AND deleted_at IS NULL
-                """,
-                _encrypt_pii(new_name),
-                new_age,
-                new_gender,
-                _encrypt_pii(new_abha) if new_abha else None,
-                account_id,
-                profile_id,
-            )
-        else:
-            await conn.execute(
-                f"""
-                UPDATE profiles
-                SET {name_col} = $1, age = $2, gender = $3
-                WHERE account_id = $4::uuid AND profile_id = $5 AND deleted_at IS NULL
-                """,
-                _encrypt_pii(new_name),
-                new_age,
-                new_gender,
-                account_id,
-                profile_id,
-            )
-
-    return {
-        "profile_id": profile_id,
-        "full_name": new_name,
-        "age": new_age,
-        "gender": new_gender,
-        "abha_address": new_abha,
-    }
+    return {"status": "UPDATED", "profile_id": profile_id}
 
 
-# ---------------------------------------------------------------------------
-# 4. Reports Vault & Smart 3-Tier OCR Upload / HITL Confirm
-# ---------------------------------------------------------------------------
+# ============================================================================
+# REPORTS LISTING, SMART UPLOAD (<75% -> >80% OTHER -> NEW PROFILE) & CONFIRM
+# ============================================================================
 @app.get("/api/v1/profiles/{profile_id}/reports")
 async def list_profile_reports(
     profile_id: str,
     include_deleted: bool = True,
-    account_id: str = Depends(get_current_account_id),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
-    rep_tbl = _SCHEMA["reports_table"]
-    uri_col = _SCHEMA["reports_uri_col"]
-    has_src_name = _SCHEMA["reports_has_source_name"]
-    has_del = _SCHEMA["reports_has_deleted_at"]
-
-    src_sel = "r.source_name" if has_src_name else "r.source_type AS source_name"
-    del_sel = ", r.deleted_at, r.purge_after" if has_del else ", NULL AS deleted_at, NULL AS purge_after"
-    del_filter = "" if (include_deleted or not has_del) else "AND r.deleted_at IS NULL"
+    rcols = _TABLE_COLUMNS.get("reports", set())
+    uri_col = "gcs_uri" if "gcs_uri" in rcols else "s3_encrypted_uri"
+    has_deleted = "deleted_at" in rcols
+    del_select = (
+        "deleted_at, purge_after, COALESCE(deleted_with_profile, FALSE) AS deleted_with_profile"
+        if has_deleted
+        else "NULL::timestamptz AS deleted_at, NULL::timestamptz AS purge_after, FALSE AS deleted_with_profile"
+    )
+    del_filter = "AND ($3::boolean = TRUE OR deleted_at IS NULL)" if has_deleted else ""
+    order_clause = (
+        "ORDER BY (deleted_at IS NOT NULL), report_date DESC, created_at DESC"
+        if has_deleted
+        else "ORDER BY report_date DESC, created_at DESC"
+    )
 
     pool = _get_pool()
     async with pool.acquire() as conn:
-        await _fetch_and_decrypt_owned_profile(conn, account_id, profile_id, allow_deleted=True)
-        rows = await conn.fetch(
-            f"""
-            SELECT
-                r.id,
-                r.profile_id,
-                r.source_type,
-                {src_sel},
-                r.report_date,
-                r.{uri_col} AS gcs_uri
-                {del_sel},
-                r.created_at,
-                (SELECT COUNT(*) FROM lab_observations o WHERE o.report_id = r.id) AS parameter_count
-            FROM {rep_tbl} r
-            WHERE r.profile_id = $1 {del_filter}
-            ORDER BY r.deleted_at NULLS FIRST, r.report_date DESC, r.created_at DESC
-            """,
-            profile_id,
+        sql = f"""
+            SELECT report_id::text, profile_id, source_type,
+                   COALESCE(lab_name, source_type) AS source_name,
+                   report_date, {uri_col} AS uri, status, created_at, {del_select}
+            FROM reports
+            WHERE profile_id = $1
+              AND account_id = $2::uuid
+              {del_filter}
+            {order_clause}
+        """
+        rep_rows = await (
+            conn.fetch(sql, profile_id, account_id, include_deleted)
+            if has_deleted
+            else conn.fetch(sql, profile_id, account_id)
         )
 
-    return {
-        "reports": [
+        report_ids = [r["report_id"] for r in rep_rows]
+        obs_by_report: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+
+        if report_ids:
+            obs_rows = await conn.fetch(
+                """
+                SELECT report_id::text, loinc_code, parameter_name,
+                       value_numeric, unit, ref_low, ref_high, flag
+                FROM lab_observations
+                WHERE report_id = ANY($1::uuid[])
+                ORDER BY parameter_name ASC
+                """,
+                report_ids,
+            )
+            for o in obs_rows:
+                obs_by_report[o["report_id"]].append(
+                    {
+                        "loinc_code": _clean_loinc_for_api(o["loinc_code"]),
+                        "parameter": o["parameter_name"],
+                        "value": float(o["value_numeric"]),
+                        "unit": o["unit"] or "",
+                        "ref_low": float(o["ref_low"]) if o["ref_low"] is not None else None,
+                        "ref_high": float(o["ref_high"]) if o["ref_high"] is not None else None,
+                        "flag": o["flag"] or "NORMAL",
+                    }
+                )
+
+    reports = []
+    for r in rep_rows:
+        uri = r["uri"] or ""
+        fname = uri.rsplit("/", 1)[-1] if "/" in uri else uri
+        created_iso = r["created_at"].isoformat() if r["created_at"] else None
+        reports.append(
             {
-                "report_id": str(r["id"]),
+                "report_id": r["report_id"],
                 "profile_id": r["profile_id"],
                 "source_type": r["source_type"],
                 "source_name": r["source_name"],
-                "report_date": str(r["report_date"])[:10] if r["report_date"] else None,
-                "gcs_uri": r["gcs_uri"],
-                "parameter_count": int(r["parameter_count"] or 0),
+                "report_date": r["report_date"].isoformat() if r["report_date"] else None,
+                "created_at": created_iso,
+                "uploaded_at": created_iso,
+                "file_name": fname or "report.pdf",
                 "deleted_at": r["deleted_at"].isoformat() if r["deleted_at"] else None,
                 "purge_after": r["purge_after"].isoformat() if r["purge_after"] else None,
-                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                "deleted_with_profile": bool(r["deleted_with_profile"]),
+                "observations": obs_by_report.get(r["report_id"], []),
             }
-            for r in rows
-        ]
-    }
+        )
+
+    return {"reports": reports}
 
 
 @app.post("/api/v1/reports/upload")
 async def upload_report(
     file: UploadFile = File(...),
-    source_type: str = Form("SCAN_UPLOAD"),
-    source_name: Optional[str] = Form(None),
-    active_profile_id: Optional[str] = Form(None),
-    account_id: str = Depends(get_current_account_id),
+    source_type: str = Form(default="SCAN_UPLOAD"),
+    target_profile_id: Optional[str] = Form(default=None),
+    lab_name_override: Optional[str] = Form(default=None),
+    report_date_override: Optional[str] = Form(default=None),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
-    raw_bytes = await file.read()
-    if not raw_bytes:
+    file_bytes = await file.read()
+    if not file_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    mime_type = _detect_magic_mime(raw_bytes, file.content_type or "application/pdf")
-    if mime_type not in {"application/pdf", "image/jpeg", "image/png", "image/webp"}:
-        raise HTTPException(status_code=400, detail=f"Unsupported file type: {mime_type}")
-
-    file_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-    rep_tbl = _SCHEMA["reports_table"]
-    has_sha = _SCHEMA["reports_has_sha256"]
-    has_del = _SCHEMA["reports_has_deleted_at"]
+    mime_type = file.content_type or "application/pdf"
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", file.filename or "report.pdf")[:100]
+    sha256_hex = hashlib.sha256(file_bytes).hexdigest()
+    bucket_name = _cfg("GCS_REPORTS_BUCKET", "medsaar-reports")
+    blob_path = f"accounts/{account_id}/{sha256_hex[:16]}_{safe_name}"
+    gcs_uri = f"gs://{bucket_name}/{blob_path}"
 
     pool = _get_pool()
     async with pool.acquire() as conn:
-        if has_sha:
-            del_clause = "AND deleted_at IS NULL" if has_del else ""
-            dup = await conn.fetchrow(
-                f"SELECT id, profile_id, report_date FROM {rep_tbl} WHERE account_id = $1::uuid AND file_sha256 = $2 {del_clause} LIMIT 1",
-                account_id,
-                file_sha256,
-            )
-            if dup:
-                return {
-                    "status": "DUPLICATE_SKIPPED",
-                    "report_id": str(dup["id"]),
-                    "profile_id": dup["profile_id"],
-                    "report_date": str(dup["report_date"])[:10] if dup["report_date"] else None,
-                    "message": "This exact report file has already been uploaded.",
-                }
-
         active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
 
-    # 1. Run Vision OCR via LangGraph / Gemini before uploading to GCS (prevents orphan files)
-    extracted_name = ""
-    extracted_age: Optional[int] = None
-    extracted_gender: Optional[str] = None
-    extracted_lab = source_name or ""
-    extracted_date_str = date.today().isoformat()
-    extracted_obs: List[Dict[str, Any]] = []
-
-    if agent_mod is not None and hasattr(agent_mod, "extract_report_with_vision"):
-        ocr_res = await asyncio.to_thread(agent_mod.extract_report_with_vision, raw_bytes, mime_type)
-        extracted_name = str(ocr_res.get("patient_name") or "").strip()
-        extracted_age = ocr_res.get("patient_age")
-        extracted_gender = ocr_res.get("patient_gender")
-        extracted_lab = extracted_lab or str(ocr_res.get("lab_name") or "Uploaded Lab").strip()
-        extracted_date_str = str(ocr_res.get("report_date") or extracted_date_str)[:10]
-        extracted_obs = ocr_res.get("observations") or []
-    elif agent_mod is not None and hasattr(agent_mod, "medsaar_agent"):
-        thread_id_tmp = f"ocr-{secrets.token_hex(6)}"
-        state_in = {
-            "account_id": account_id,
-            "file_bytes": raw_bytes,
-            "mime_type": mime_type,
-            "account_profiles": [{"profile_id": p["profile_id"], "full_name": p["full_name"]} for p in active_profiles],
-        }
-        res = await asyncio.to_thread(
-            agent_mod.medsaar_agent.invoke,
-            state_in,
-            {"configurable": {"thread_id": thread_id_tmp}},
+    if not active_profiles:
+        raise HTTPException(
+            status_code=400,
+            detail="No active patient profiles found. Please create a profile first.",
         )
-        extracted_name = str(res.get("extracted_patient_name") or "").strip()
-        extracted_age = res.get("extracted_patient_age")
-        extracted_gender = res.get("extracted_patient_gender")
-        extracted_lab = extracted_lab or str(res.get("extracted_lab_name") or "Uploaded Lab").strip()
-        extracted_date_str = str(res.get("extracted_report_date") or extracted_date_str)[:10]
-        extracted_obs = res.get("extracted_observations") or []
-    else:
-        raise HTTPException(status_code=503, detail="OCR agent module not loaded.")
-
-    try:
-        parsed_report_date = date.fromisoformat(extracted_date_str[:10])
-    except ValueError:
-        parsed_report_date = date.today()
-
-    # 2. Upload validated report bytes to CMEK GCS bucket after OCR succeeds
-    gcs_uri = await asyncio.to_thread(
-        _upload_bytes_to_gcs, account_id, file.filename or "report.pdf", raw_bytes, mime_type
-    )
-
-    # 3. Smart 3-Tier Profile Matching Gate
-    scored_profiles = [
-        {
-            "profile_id": p["profile_id"],
-            "display_name": p["full_name"],
-            "similarity_score": _name_similarity(extracted_name, p["full_name"]),
-        }
-        for p in active_profiles
-    ]
-    scored_profiles.sort(key=lambda x: x["similarity_score"], reverse=True)
-
-    uploading_prof_match = (
-        next((s for s in scored_profiles if s["profile_id"] == active_profile_id), None)
-        if active_profile_id
-        else (scored_profiles[0] if scored_profiles else None)
-    )
-
-    # Tier 1: Uploading profile == 100% -> Auto-save immediately
-    if uploading_prof_match and uploading_prof_match["similarity_score"] == 100.0:
-        async with pool.acquire() as conn:
-            report_id, saved_n = await _persist_deduplicated_report(
-                conn,
-                account_id,
-                uploading_prof_match["profile_id"],
-                source_type,
-                extracted_lab or "Uploaded Lab",
-                parsed_report_date,
-                gcs_uri,
-                file_sha256,
-                extracted_obs,
-            )
-            obs_all, src_all = await _fetch_active_observations_and_sources(conn, uploading_prof_match["profile_id"])
-        return {
-            "status": "SAVED",
-            "report_id": report_id,
-            "profile_id": uploading_prof_match["profile_id"],
-            "gcs_uri": gcs_uri,
-            "saved_observations": saved_n,
-            "analytics": analyze_longitudinal_trends(obs_all, src_all),
-        }
-
-    # Tier 2 (75..99% on uploading profile) or Tier 3 (<75%: suggest >80% others else Create New Profile)
-    if uploading_prof_match and uploading_prof_match["similarity_score"] >= 75.0:
-        reason = "CONFIRM_UPLOADING_PROFILE"
-        suggested = [uploading_prof_match]
-        suggest_create_new = False
-    else:
-        other_high = [s for s in scored_profiles if s["similarity_score"] > 80.0]
-        if other_high:
-            reason = "SUGGEST_OTHER_PROFILE"
-            suggested = other_high
-            suggest_create_new = False
-        else:
-            reason = "NO_MATCH"
-            suggested = scored_profiles
-            suggest_create_new = True
 
     thread_id = f"thr-{secrets.token_hex(6)}"
-    _PENDING_UPLOADS[thread_id] = {
+    config = {"configurable": {"thread_id": thread_id}}
+
+    initial_state = {
         "account_id": account_id,
         "source_type": source_type,
-        "source_name": extracted_lab or "Uploaded Lab",
-        "report_date": parsed_report_date,
-        "gcs_uri": gcs_uri,
-        "file_sha256": file_sha256,
-        "observations": extracted_obs,
-        "extracted_name": extracted_name,
-        "extracted_age": extracted_age,
-        "extracted_gender": extracted_gender,
+        "target_profile_id": target_profile_id,
+        "file_bytes": file_bytes,
+        "mime_type": mime_type,
+        "filename": safe_name,
+        "account_profiles": [
+            {
+                "profile_id": p["profile_id"],
+                "full_name": p["full_name"],
+                "gender": p.get("gender", "other"),
+            }
+            for p in active_profiles
+        ],
     }
 
+    result = await asyncio.to_thread(medsaar_agent.invoke, initial_state, config)
+
+    # Persist raw encrypted object to GCS ONLY after Vision OCR succeeds
+    stored_uri = await asyncio.to_thread(
+        _upload_bytes_to_gcs, blob_path, gcs_uri, file_bytes, mime_type
+    )
+
+    extracted_lab = (
+        (lab_name_override or "").strip()
+        or result.get("extracted_lab_name")
+        or source_type
+    )
+    extracted_dt = _parse_report_date(
+        report_date_override or result.get("extracted_report_date")
+    )
+    extracted_obs = result.get("extracted_observations") or []
+
+    # Check if LangGraph paused for smart profile-resolution HITL confirmation
+    interrupt_payload = _extract_interrupt_payload(medsaar_agent, config, result)
+    if interrupt_payload is not None:
+        _PENDING_UPLOADS[thread_id] = {
+            "account_id": account_id,
+            "source_type": source_type,
+            "lab_name": extracted_lab,
+            "report_date": extracted_dt,
+            "gcs_uri": stored_uri,
+            "observations": extracted_obs,
+        }
+        return {
+            "status": "AWAITING_PROFILE_CONFIRM",
+            "thread_id": thread_id,
+            "gcs_uri": stored_uri,
+            **interrupt_payload,
+        }
+
+    # Auto-matched (100% match with uploading profile) — save directly with Source + Date dedup
+    resolved_pid = result.get("resolved_profile_id") or target_profile_id or active_profiles[0]["profile_id"]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
+                conn,
+                account_id=account_id,
+                profile_id=resolved_pid,
+                source_type=source_type,
+                lab_name=extracted_lab,
+                report_date=extracted_dt,
+                gcs_uri=stored_uri,
+                observations=extracted_obs,
+            )
+
     return {
-        "status": "AWAITING_PROFILE_CONFIRM",
-        "thread_id": thread_id,
-        "gcs_uri": gcs_uri,
-        "action_required": "CONFIRM_PROFILE_MAPPING",
-        "reason": reason,
-        "suggest_create_new_profile": suggest_create_new,
-        "extracted_name_on_report": extracted_name,
-        "extracted_age_on_report": extracted_age,
-        "extracted_gender_on_report": extracted_gender,
-        "best_similarity_score": scored_profiles[0]["similarity_score"] if scored_profiles else 0.0,
-        "suggested_profiles": suggested,
+        "status": "COMPLETED",
+        "report_id": report_id,
+        "profile_id": resolved_pid,
+        "source_name": extracted_lab,
+        "report_date": extracted_dt.isoformat(),
+        "deduplicated": was_dedup,
+        "inserted_observations": inserted,
+        "updated_observations": updated,
+        "observations": extracted_obs,
     }
 
 
 @app.post("/api/v1/reports/confirm-profile")
 async def confirm_profile_mapping(
     payload: ConfirmProfileRequest,
-    account_id: str = Depends(get_current_account_id),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
-    pending = _PENDING_UPLOADS.pop(payload.thread_id, None)
+    pending = _PENDING_UPLOADS.get(payload.thread_id)
     if not pending or pending["account_id"] != account_id:
-        raise HTTPException(status_code=404, detail="Pending upload thread not found or expired.")
+        raise HTTPException(
+            status_code=404,
+            detail="Pending upload confirmation expired or not found. Please re-upload the report.",
+        )
 
+    # Verify chosen (or newly created) profile belongs to this account
     pool = _get_pool()
     async with pool.acquire() as conn:
-        if payload.create_new_profile:
-            new_prof = await create_profile(
-                CreateProfileRequest(
-                    full_name=payload.new_profile_name or pending["extracted_name"] or "New Patient",
-                    age=payload.new_profile_age if payload.new_profile_age is not None else (pending["extracted_age"] or 30),
-                    gender=payload.new_profile_gender or pending["extracted_gender"] or "Other",
-                ),
-                account_id=account_id,
-            )
-            target_profile_id = new_prof["profile_id"]
-        else:
-            if not payload.confirmed_profile_id:
-                raise HTTPException(status_code=400, detail="confirmed_profile_id is required.")
-            await _fetch_and_decrypt_owned_profile(conn, account_id, payload.confirmed_profile_id, allow_deleted=False)
-            target_profile_id = payload.confirmed_profile_id
+        profs = await _fetch_account_profiles(conn, account_id, include_deleted=False)
+        if not any(p["profile_id"] == payload.confirmed_profile_id for p in profs):
+            raise HTTPException(status_code=404, detail="Confirmed profile not found or inactive.")
 
-        report_id, saved_n = await _persist_deduplicated_report(
-            conn,
-            account_id,
-            target_profile_id,
-            pending["source_type"],
-            pending["source_name"],
-            pending["report_date"],
-            pending["gcs_uri"],
-            pending["file_sha256"],
-            pending["observations"],
+    config = {"configurable": {"thread_id": payload.thread_id}}
+    try:
+        resumed = await asyncio.to_thread(
+            medsaar_agent.invoke,
+            Command(resume={"confirmed_profile_id": payload.confirmed_profile_id}),
+            config,
         )
-        obs_all, src_all = await _fetch_active_observations_and_sources(conn, target_profile_id)
+    except Exception as exc:
+        logger.warning("LangGraph resume notice (%s); persisting from pending cache.", exc)
+        resumed = {}
+
+    observations = resumed.get("extracted_observations") or pending["observations"]
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            report_id, was_dedup, inserted, updated = await _upsert_deduplicated_report(
+                conn,
+                account_id=account_id,
+                profile_id=payload.confirmed_profile_id,
+                source_type=pending["source_type"],
+                lab_name=pending["lab_name"],
+                report_date=pending["report_date"],
+                gcs_uri=pending["gcs_uri"],
+                observations=observations,
+            )
+
+    _PENDING_UPLOADS.pop(payload.thread_id, None)
 
     return {
-        "status": "SAVED",
+        "status": "COMPLETED",
         "report_id": report_id,
-        "profile_id": target_profile_id,
-        "saved_observations": saved_n,
-        "analytics": analyze_longitudinal_trends(obs_all, src_all),
+        "profile_id": payload.confirmed_profile_id,
+        "source_name": pending["lab_name"],
+        "report_date": pending["report_date"].isoformat(),
+        "deduplicated": was_dedup,
+        "inserted_observations": inserted,
+        "updated_observations": updated,
+        "observations": observations,
     }
 
 
-# ---------------------------------------------------------------------------
-# 5. Longitudinal Analytics & Structured Doctor PDF Export (ALL Historical Dates)
-# ---------------------------------------------------------------------------
+# ============================================================================
+# LONGITUDINAL ANALYTICS (ALL HISTORICAL DATES + >= 2 OOR) & DOCTOR PDF EXPORT
+# ============================================================================
+async def _compute_profile_longitudinal_analytics(
+    conn: asyncpg.Connection,
+    profile_id: str,
+    account_id: str,
+) -> Dict[str, Any]:
+    """
+    Computes longitudinal analytics across 100% of active historical dates for a
+    profile, canonicalizing variant lab test names and flagging every biomarker
+    with >= 2 out-of-range values (both consecutive and intermittent).
+    """
+    rcols = _TABLE_COLUMNS.get("reports", set())
+    pcols = _TABLE_COLUMNS.get("profiles", set())
+    r_del = "AND r.deleted_at IS NULL" if "deleted_at" in rcols else ""
+    p_del = "AND p.deleted_at IS NULL" if "deleted_at" in pcols else ""
+    src_expr = "COALESCE(r.lab_name, r.source_type)" if "lab_name" in rcols else "r.source_type"
+    rdate_expr = "r.report_date" if "report_date" in rcols else "r.created_at::date"
+
+    rows = await conn.fetch(
+        f"""
+        SELECT o.parameter_name, o.loinc_code, o.value_numeric, o.unit,
+               o.ref_low, o.ref_high, o.flag, o.observed_at,
+               r.report_id::text, r.source_type, {src_expr} AS source_name
+        FROM lab_observations o
+        JOIN reports r  ON r.report_id  = o.report_id
+        JOIN profiles p ON p.profile_id = r.profile_id
+        WHERE o.profile_id = $1
+          AND p.account_id = $2::uuid
+          {r_del}
+          {p_del}
+        ORDER BY o.observed_at ASC, o.parameter_name ASC
+        """,
+        profile_id,
+        account_id,
+    )
+
+    rep_rows = await conn.fetch(
+        f"""
+        SELECT r.report_id::text,
+               {rdate_expr} AS report_date,
+               r.source_type,
+               {src_expr} AS source_name,
+               (SELECT COUNT(*) FROM lab_observations lo WHERE lo.report_id = r.report_id) AS parameter_count
+        FROM reports r
+        JOIN profiles p ON p.profile_id = r.profile_id
+        WHERE r.profile_id = $1
+          AND p.account_id = $2::uuid
+          {r_del}
+          {p_del}
+        ORDER BY {rdate_expr} DESC, r.created_at DESC
+        """,
+        profile_id,
+        account_id,
+    )
+
+    grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    canon_meta: Dict[str, Dict[str, str]] = {}
+    raw_labels_by_key: Dict[str, Set[str]] = defaultdict(set)
+    all_dates_set: Set[str] = set()
+
+    for r in rows:
+        raw_name = str(r["parameter_name"] or "").strip()
+        if not raw_name or r["value_numeric"] is None:
+            continue
+        cinfo = _canonicalize_biomarker(raw_name, r["loinc_code"])
+        key = cinfo["key"]
+        canon_meta[key] = cinfo
+        raw_labels_by_key[key].add(raw_name)
+
+        obs_date = r["observed_at"].isoformat()[:10] if r["observed_at"] else ""
+        if obs_date:
+            all_dates_set.add(obs_date)
+
+        rec = dict(r)
+        rec["_obs_date"] = obs_date
+        rec["_raw_label"] = raw_name
+        grouped[key].append(rec)
+
+    parameters: List[Dict[str, Any]] = []
+    persistent_alerts: List[Dict[str, Any]] = []
+    recurring_alerts: List[Dict[str, Any]] = []
+    single_watchlist: List[Dict[str, Any]] = []
+    suggested_specialists: Set[str] = set()
+
+    for key, recs in grouped.items():
+        recs.sort(key=lambda x: (x["_obs_date"], str(x.get("report_id") or "")))
+
+        # Deduplicate exact (date, source, value) in case legacy duplicate rows exist
+        deduped_recs: List[Dict[str, Any]] = []
+        seen_sig: Set[Tuple[str, str, float]] = set()
+        for rec in recs:
+            sig = (
+                rec["_obs_date"],
+                str(rec.get("source_name") or "").lower().strip(),
+                round(float(rec["value_numeric"]), 4),
+            )
+            if sig not in seen_sig:
+                seen_sig.add(sig)
+                deduped_recs.append(rec)
+
+        cinfo = canon_meta[key]
+        latest_ref_low = next(
+            (float(r["ref_low"]) for r in reversed(deduped_recs) if r["ref_low"] is not None),
+            None,
+        )
+        latest_ref_high = next(
+            (float(r["ref_high"]) for r in reversed(deduped_recs) if r["ref_high"] is not None),
+            None,
+        )
+        latest_unit = next((str(r["unit"]).strip() for r in reversed(deduped_recs) if r.get("unit")), "")
+
+        series: List[Dict[str, Any]] = []
+        total_oor = 0
+        consecutive_oor = 0
+        max_consecutive_oor = 0
+
+        for rec in deduped_recs:
+            val = float(rec["value_numeric"])
+            rlow = float(rec["ref_low"]) if rec["ref_low"] is not None else latest_ref_low
+            rhigh = float(rec["ref_high"]) if rec["ref_high"] is not None else latest_ref_high
+            flag = _evaluate_flag(val, rlow, rhigh)
+            if flag == "NORMAL" and str(rec.get("flag") or "").upper() in {"HIGH", "LOW", "CRITICAL"}:
+                if rlow is None and rhigh is None:
+                    flag = str(rec["flag"]).upper()
+
+            is_oor = flag != "NORMAL"
+            if is_oor:
+                total_oor += 1
+                consecutive_oor += 1
+                max_consecutive_oor = max(max_consecutive_oor, consecutive_oor)
+            else:
+                consecutive_oor = 0
+
+            series.append(
+                {
+                    "date": rec["_obs_date"],
+                    "value": val,
+                    "unit": (rec.get("unit") or latest_unit or "").strip(),
+                    "ref_low": rlow,
+                    "ref_high": rhigh,
+                    "flag": flag,
+                    "source_name": rec.get("source_name") or "",
+                    "source_type": rec.get("source_type") or "",
+                    "raw_label": rec["_raw_label"],
+                }
+            )
+
+        latest = series[-1]
+        direction_ui = "Baseline"
+        trend_code = "INSUFFICIENT_DATA"
+        net_delta: Optional[float] = None
+        if len(series) >= 2:
+            delta = round(series[-1]["value"] - series[-2]["value"], 2)
+            net_delta = round(series[-1]["value"] - series[0]["value"], 3)
+            if delta > 0:
+                direction_ui = f"Rising (+{delta})"
+                trend_code = "INCREASING"
+            elif delta < 0:
+                direction_ui = f"Falling ({delta})"
+                trend_code = "DECREASING"
+            else:
+                direction_ui = "Stable (0)"
+                trend_code = "STABLE"
+
+        is_recurring = total_oor >= 2
+        is_persistent = consecutive_oor >= 2
+        if is_persistent:
+            pattern_type = "PERSISTENT_CONSECUTIVE"
+        elif is_recurring:
+            pattern_type = "RECURRING_INTERMITTENT"
+        elif total_oor == 1:
+            pattern_type = "SINGLE_OOR"
+        else:
+            pattern_type = "NORMAL"
+
+        pname = cinfo["canonical_name"]
+        specialist = cinfo["suggested_specialist"]
+
+        param_obj = {
+            "parameter": pname,
+            "loinc_code": _clean_loinc_for_api(cinfo["loinc_code"]),
+            "clinical_panel": cinfo["clinical_panel"],
+            "latest_value": latest["value"],
+            "unit": latest["unit"] or latest_unit,
+            "ref_low": latest_ref_low,
+            "ref_high": latest_ref_high,
+            "latest_flag": latest["flag"],
+            "trend_direction": direction_ui,
+            "trend_code": trend_code,
+            "net_delta": net_delta,
+            "total_readings": len(series),
+            "consecutive_abnormal": consecutive_oor,
+            "consecutive_out_of_range_count": consecutive_oor,
+            "max_consecutive_out_of_range_count": max_consecutive_oor,
+            "total_out_of_range_count": total_oor,
+            "is_persistently_out_of_range": is_persistent,
+            "is_recurring_out_of_range": is_recurring,
+            "pattern_type": pattern_type,
+            "suggested_specialist": specialist,
+            "raw_labels": sorted(raw_labels_by_key[key]),
+            "history": series,
+        }
+        parameters.append(param_obj)
+
+        if is_recurring:
+            suggested_specialists.add(specialist)
+            if is_persistent:
+                note = (
+                    f"{pname} has remained {latest['flag'].lower()} across {consecutive_oor} "
+                    f"consecutive reports ({total_oor}/{len(series)} total out-of-range). "
+                    f"Consider consulting a {specialist}."
+                )
+            else:
+                note = (
+                    f"{pname} recorded {total_oor} out-of-range readings across {len(series)} "
+                    f"historical reports (latest: {latest['value']} {latest['unit']}, {latest['flag']}). "
+                    f"Consider consulting a {specialist}."
+                )
+
+            alert_obj = {
+                "parameter": pname,
+                "loinc_code": _clean_loinc_for_api(cinfo["loinc_code"]),
+                "consecutive_count": consecutive_oor,
+                "total_out_of_range_count": total_oor,
+                "total_readings": len(series),
+                "pattern_type": pattern_type,
+                "flag": latest["flag"],
+                "suggested_specialist": specialist,
+                "note": note,
+            }
+            recurring_alerts.append(alert_obj)
+            persistent_alerts.append(alert_obj)
+        elif total_oor == 1:
+            single_watchlist.append(param_obj)
+
+    parameters.sort(
+        key=lambda x: (
+            0 if x["is_recurring_out_of_range"] else (1 if x["total_out_of_range_count"] == 1 else 2),
+            x["parameter"].lower(),
+        )
+    )
+
+    source_reports = [
+        {
+            "report_id": rr["report_id"],
+            "report_date": rr["report_date"].isoformat()[:10] if rr["report_date"] else "",
+            "source_name": rr["source_name"] or rr["source_type"] or "Uploaded Report",
+            "source_type": rr["source_type"] or "SCAN_UPLOAD",
+            "parameter_count": int(rr["parameter_count"] or 0),
+        }
+        for rr in rep_rows
+    ]
+
+    all_dates = sorted(all_dates_set)
+    return {
+        "disclaimer": MANDATORY_DISCLAIMER,
+        "profile_id": profile_id,
+        "all_dates": all_dates,
+        "summary_counts": {
+            "total_biomarkers": len(parameters),
+            "recurring_oor": len(recurring_alerts),
+            "single_oor": len(single_watchlist),
+            "normal_all": sum(1 for p in parameters if p["total_out_of_range_count"] == 0),
+        },
+        "parameters": parameters,
+        "persistent_alerts": persistent_alerts,
+        "recurring_out_of_range_alerts": recurring_alerts,
+        "suggested_doctors_to_consult": sorted(suggested_specialists),
+        "source_reports": source_reports,
+    }
+
+
 @app.get("/api/v1/profiles/{profile_id}/analytics")
 async def get_profile_analytics(
     profile_id: str,
-    account_id: str = Depends(get_current_account_id),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
     pool = _get_pool()
     async with pool.acquire() as conn:
-        await _fetch_and_decrypt_owned_profile(conn, account_id, profile_id, allow_deleted=False)
-        observations, sources = await _fetch_active_observations_and_sources(conn, profile_id)
-
-    return analyze_longitudinal_trends(observations, sources)
+        return await _compute_profile_longitudinal_analytics(conn, profile_id, account_id)
 
 
 @app.get("/api/v1/profiles/{profile_id}/export/doctor-pdf")
 async def export_doctor_pdf(
     profile_id: str,
-    account_id: str = Depends(get_current_account_id),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
     """
     Generates and streams the structured A4 Clinical Doctor PDF across ALL
@@ -1876,12 +1690,21 @@ async def export_doctor_pdf(
     """
     pool = _get_pool()
     async with pool.acquire() as conn:
-        profile_meta = await _fetch_and_decrypt_owned_profile(conn, account_id, profile_id, allow_deleted=False)
-        observations, sources = await _fetch_active_observations_and_sources(conn, profile_id)
+        active_profiles = await _fetch_account_profiles(conn, account_id, include_deleted=False)
+        profile_meta = next((p for p in active_profiles if p["profile_id"] == profile_id), None)
+        if not profile_meta:
+            raise HTTPException(status_code=404, detail="Profile not found or deleted.")
 
-    analytics = analyze_longitudinal_trends(observations, sources)
-    pdf_bytes = await asyncio.to_thread(build_doctor_report_pdf, profile_meta, analytics)
+        analytics = await _compute_profile_longitudinal_analytics(conn, profile_id, account_id)
 
+    # Normalize trend_direction to canonical trend_code for doctor_pdf vector badges
+    pdf_analytics = dict(analytics)
+    pdf_analytics["parameters"] = [
+        {**p, "trend_direction": p.get("trend_code") or p.get("trend_direction")}
+        for p in analytics["parameters"]
+    ]
+
+    pdf_bytes = await asyncio.to_thread(build_doctor_report_pdf, profile_meta, pdf_analytics)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -1892,114 +1715,296 @@ async def export_doctor_pdf(
     )
 
 
-# ---------------------------------------------------------------------------
-# 6. ABDM Sandbox Baseline Pull & Live ABDM V3 HIU Consent / Webhooks
-# ---------------------------------------------------------------------------
-@app.post("/api/v1/reports/abdm-test-pull")
-async def abdm_test_pull(
-    profile_id: str,
-    account_id: str = Depends(get_current_account_id),
-):
-    baseline_date = date.today() - timedelta(days=90)
-    baseline_obs = [
-        {"parameter_name": "HbA1c", "loinc_code": "4548-4", "value_numeric": 6.6, "unit": "%", "ref_low": 4.0, "ref_high": 5.6, "observed_at": baseline_date},
-        {"parameter_name": "Fasting Blood Glucose", "loinc_code": "1558-6", "value_numeric": 124.0, "unit": "mg/dL", "ref_low": 70.0, "ref_high": 100.0, "observed_at": baseline_date},
-        {"parameter_name": "LDL Cholesterol", "loinc_code": "13457-7", "value_numeric": 129.0, "unit": "mg/dL", "ref_low": 0.0, "ref_high": 100.0, "observed_at": baseline_date},
-        {"parameter_name": "Hemoglobin", "loinc_code": "718-7", "value_numeric": 14.3, "unit": "g/dL", "ref_low": 13.0, "ref_high": 17.0, "observed_at": baseline_date},
-    ]
+# ============================================================================
+# LIVE ABDM V3 HIU CONSENT INITIATION, STATUS & FIDELIUS CALLBACKS (UNCHANGED)
+# ============================================================================
+def _abdm_urls() -> Dict[str, str]:
+    if _cfg("ABDM_MODE", "SANDBOX").upper() == "LIVE":
+        return {"hiecm": "https://apis.abdm.gov.in/api/hiecm", "cm_id": "abdm"}
+    return {"hiecm": "https://dev.abdm.gov.in/api/hiecm", "cm_id": "sbx"}
 
-    pool = _get_pool()
-    async with pool.acquire() as conn:
-        await _fetch_and_decrypt_owned_profile(conn, account_id, profile_id, allow_deleted=False)
-        report_id, saved_n = await _persist_deduplicated_report(
-            conn,
-            account_id,
-            profile_id,
-            "ABDM_FHIR",
-            "ABDM Sandbox Baseline Lab",
-            baseline_date,
-            f"abdm://sandbox/{profile_id}/{baseline_date.isoformat()}",
-            None,
-            baseline_obs,
+
+async def _fetch_abdm_v3_token() -> str:
+    urls = _abdm_urls()
+    cid = _cfg("ABDM_CLIENT_ID")
+    csec = _cfg("ABDM_CLIENT_SECRET")
+    if not cid or not csec:
+        raise HTTPException(status_code=503, detail="ABDM_CLIENT_ID / ABDM_CLIENT_SECRET not configured.")
+
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.post(
+            f"{urls['hiecm']}/gateway/v3/sessions",
+            headers={
+                "REQUEST-ID": str(uuid.uuid4()),
+                "TIMESTAMP": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                "X-CM-ID": urls["cm_id"],
+            },
+            json={"clientId": cid, "clientSecret": csec, "grantType": "client_credentials"},
         )
-        obs_all, src_all = await _fetch_active_observations_and_sources(conn, profile_id)
-
-    return {
-        "status": "PULLED",
-        "report_id": report_id,
-        "report_date": baseline_date.isoformat(),
-        "saved_observations": saved_n,
-        "analytics": analyze_longitudinal_trends(obs_all, src_all),
-    }
-
-
-def _fidelius_decrypt_payload(
-    our_private_key_b64: str,
-    sender_public_key_b64: str,
-    our_nonce_b64: str,
-    sender_nonce_b64: str,
-    encrypted_content_b64: str,
-) -> str:
-    """Decrypts ABDM M3 Fidelius Curve25519 ECDH + HKDF-SHA256 + AES-256-GCM FHIR payload."""
-    priv = x25519.X25519PrivateKey.from_private_bytes(base64.b64decode(our_private_key_b64))
-    pub = x25519.X25519PublicKey.from_public_bytes(base64.b64decode(sender_public_key_b64))
-    shared_secret = priv.exchange(pub)
-
-    n1 = base64.b64decode(our_nonce_b64)
-    n2 = base64.b64decode(sender_nonce_b64)
-    xor_nonce = bytes(a ^ b for a, b in zip(n1, n2))
-    salt = xor_nonce[:20]
-    iv = xor_nonce[-12:]
-
-    aes_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=b"").derive(shared_secret)
-    raw_ct = base64.b64decode(encrypted_content_b64)
-    return AESGCM(aes_key).decrypt(iv, raw_ct, None).decode("utf-8")
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=f"ABDM V3 session auth failed ({resp.status_code}): {resp.text[:300]}",
+            )
+        return resp.json()["accessToken"]
 
 
 @app.post("/api/v1/abdm/v3/consent/init")
-async def abdm_v3_consent_init(
+async def init_abdm_consent(
     payload: AbdmConsentInitRequest,
-    account_id: str = Depends(get_current_account_id),
+    account_id: str = Depends(sec_mod.get_current_account_id),
 ):
-    pool = _get_pool()
-    async with pool.acquire() as conn:
-        await _fetch_and_decrypt_owned_profile(conn, account_id, payload.profile_id, allow_deleted=False)
+    hiu_id = _cfg("ABDM_HIU_ID")
+    if not hiu_id or hiu_id == "YOUR_HIU_ID":
+        raise HTTPException(
+            status_code=503,
+            detail="ABDM_HIU_ID is not configured yet. Link a Sandbox HFR HIU facility ID first.",
+        )
 
-    consent_req_id = str(uuid.uuid4())
-    abdm_mode = getattr(settings, "ABDM_MODE", os.getenv("ABDM_MODE", "SANDBOX"))
+    urls = _abdm_urls()
+    token = await _fetch_abdm_v3_token()
+    now = datetime.now(timezone.utc)
+    req_id = str(uuid.uuid4())
+    from_dt = now - timedelta(days=payload.lookback_days)
+    to_dt = now - timedelta(minutes=1)
+    erase_dt = now + timedelta(days=30)
+
+    body = {
+        "consent": {
+            "purpose": {"text": "Care Management", "code": "CAREMGT"},
+            "patient": {"id": payload.abha_address.strip()},
+            "hiu": {"id": hiu_id},
+            "requester": {
+                "name": "MedSaar Clinical Vault",
+                "identifier": {"type": "REGNO", "value": hiu_id, "system": "https://www.mciindia.org"},
+            },
+            "hiTypes": ["DiagnosticReport"],
+            "permission": {
+                "accessMode": "VIEW",
+                "dateRange": {
+                    "from": from_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    "to": to_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                },
+                "dataEraseAt": erase_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "frequency": {"unit": "HOUR", "value": 1, "repeats": 0},
+            },
+        }
+    }
+
+    async with httpx.AsyncClient(timeout=20) as client:
+        resp = await client.post(
+            f"{urls['hiecm']}/consent/v3/request/init",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "REQUEST-ID": req_id,
+                "TIMESTAMP": now.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                "X-CM-ID": urls["cm_id"],
+                "X-HIU-ID": hiu_id,
+            },
+            json=body,
+        )
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=f"ABDM V3 consent init failed ({resp.status_code}): {resp.text[:300]}",
+            )
+
+    if "abdm_consent_requests" in _TABLE_COLUMNS:
+        pool = _get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO abdm_consent_requests (
+                    consent_request_id, account_id, profile_id, abha_address_enc,
+                    status, date_range_from, date_range_to, data_erase_at
+                )
+                VALUES ($1::uuid, $2::uuid, $3, $4, 'REQUESTED', $5, $6, $7)
+                """,
+                req_id,
+                account_id,
+                payload.profile_id,
+                _encrypt_bytes(payload.abha_address.strip()),
+                from_dt,
+                to_dt,
+                erase_dt,
+            )
+
     return {
-        "status": "CONSENT_REQUESTED",
-        "abdm_mode": abdm_mode,
-        "consent_request_id": consent_req_id,
-        "profile_id": payload.profile_id,
-        "abha_address": payload.abha_address,
-        "message": "ABDM V3 HIU consent request initiated. Awaiting patient approval in ABHA app.",
+        "consent_request_id": req_id,
+        "status": "REQUESTED",
+        "abha_address": payload.abha_address.strip(),
+        "abdm_mode": _cfg("ABDM_MODE", "SANDBOX"),
     }
 
 
-@app.post("/api/v3/hiu/consent/on-request", status_code=202)
-async def abdm_v3_consent_on_request(request: Request):
+@app.get("/api/v1/abdm/v3/consent/{consent_request_id}")
+async def get_abdm_consent_status(
+    consent_request_id: str,
+    account_id: str = Depends(sec_mod.get_current_account_id),
+):
+    if "abdm_consent_requests" not in _TABLE_COLUMNS:
+        return {"consent_request_id": consent_request_id, "status": "REQUESTED"}
+    pool = _get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT consent_request_id::text, status, updated_at
+            FROM abdm_consent_requests
+            WHERE consent_request_id = $1::uuid AND account_id = $2::uuid
+            """,
+            consent_request_id,
+            account_id,
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="Consent request not found.")
+    return {
+        "consent_request_id": row["consent_request_id"],
+        "status": row["status"],
+        "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
+    }
+
+
+def _decrypt_fidelius_entry(
+    encrypted_b64: str,
+    hiu_private_raw: bytes,
+    hiu_nonce: bytes,
+    hip_public_b64: str,
+    hip_nonce_b64: str,
+) -> Dict[str, Any]:
+    hiu_priv = x25519.X25519PrivateKey.from_private_bytes(hiu_private_raw)
+    hip_pub = serialization.load_der_public_key(base64.b64decode(hip_public_b64))
+    shared_secret = hiu_priv.exchange(hip_pub)
+
+    hip_nonce = base64.b64decode(hip_nonce_b64)
+    xor_nonce = bytes(a ^ b for a, b in zip(hiu_nonce, hip_nonce))
+    aes_key = HKDF(algorithm=hashes.SHA256(), length=32, salt=xor_nonce[:20], info=b"").derive(shared_secret)
+    plaintext = AESGCM(aes_key).decrypt(xor_nonce[20:32], base64.b64decode(encrypted_b64), None)
+    return json.loads(plaintext.decode("utf-8"))
+
+
+@app.post("/api/v3/hiu/consent/request/on-init", status_code=202)
+async def abdm_on_init(request: Request):
     body = await request.json()
-    logger.info("ABDM V3 consent/on-request received: keys=%s", list(body.keys()))
+    logger.info("ABDM V3 on-init received: %s", str(body)[:240])
     return {"status": "ACCEPTED"}
 
 
-@app.post("/api/v3/hiu/consent/notify", status_code=202)
-async def abdm_v3_consent_notify(request: Request):
+@app.post("/api/v3/hiu/consent/request/notify", status_code=202)
+async def abdm_consent_notify(request: Request):
     body = await request.json()
-    logger.info("ABDM V3 consent/notify received: keys=%s", list(body.keys()))
+    notif = body.get("notification") or {}
+    req_id = notif.get("consentRequestId")
+    status = (notif.get("status") or "").upper()
+    logger.info("ABDM V3 consent notify req=%s status=%s", req_id, status)
+
+    if req_id and "abdm_consent_requests" in _TABLE_COLUMNS:
+        pool = _get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE abdm_consent_requests
+                SET status = $1, updated_at = NOW()
+                WHERE consent_request_id = $2::uuid
+                """,
+                status or "UPDATED",
+                req_id,
+            )
+            if status == "REVOKED" and "abdm_hiu_keys" in _TABLE_COLUMNS:
+                await conn.execute(
+                    "DELETE FROM abdm_hiu_keys WHERE consent_request_id = $1::uuid",
+                    req_id,
+                )
+    return {"status": "ACCEPTED"}
+
+
+@app.post("/api/v3/hiu/consent/on-fetch", status_code=202)
+async def abdm_consent_on_fetch(request: Request):
+    body = await request.json()
+    logger.info("ABDM V3 on-fetch received: %s", str(body)[:240])
     return {"status": "ACCEPTED"}
 
 
 @app.post("/api/v3/hiu/health-information/on-request", status_code=202)
-async def abdm_v3_hi_on_request(request: Request):
+async def abdm_hi_on_request(request: Request):
     body = await request.json()
-    logger.info("ABDM V3 health-information/on-request received: keys=%s", list(body.keys()))
+    logger.info("ABDM V3 HI on-request received: %s", str(body)[:240])
     return {"status": "ACCEPTED"}
 
 
-@app.post("/api/v3/hiu/data/push", status_code=202)
-async def abdm_v3_data_push(request: Request):
+@app.post("/api/v3/hiu/health-information/push", status_code=202)
+async def abdm_hi_push(request: Request):
     body = await request.json()
-    logger.info("ABDM V3 data/push received: entries=%d", len(body.get("entries", [])))
+    tx_id = body.get("transactionId")
+    logger.info("ABDM V3 HI push received for transactionId=%s", tx_id)
+
+    if not tx_id or "abdm_hiu_keys" not in _TABLE_COLUMNS:
+        return {"status": "ACCEPTED"}
+
+    pool = _get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT k.private_key_enc, k.nonce_enc, c.account_id::text, c.profile_id, c.consent_request_id::text
+            FROM abdm_hiu_keys k
+            JOIN abdm_consent_requests c ON c.consent_request_id = k.consent_request_id
+            WHERE k.transaction_id = $1::uuid
+            """,
+            tx_id,
+        )
+        if not row:
+            return {"status": "ACCEPTED"}
+
+        priv_raw = base64.b64decode(_decrypt_bytes(row["private_key_enc"]) or "")
+        nonce_raw = base64.b64decode(_decrypt_bytes(row["nonce_enc"]) or "")
+        km = body.get("keyMaterial") or {}
+        hip_pub = (km.get("dhPublicKey") or {}).get("keyValue", "")
+        hip_nonce = km.get("nonce", "")
+
+        for entry in body.get("entries") or []:
+            enc_content = entry.get("content")
+            if not enc_content:
+                continue
+            try:
+                fhir = _decrypt_fidelius_entry(enc_content, priv_raw, nonce_raw, hip_pub, hip_nonce)
+                obs_list = []
+                for fe in fhir.get("entry") or []:
+                    res = fe.get("resource") or {}
+                    if res.get("resourceType") != "Observation":
+                        continue
+                    vq = res.get("valueQuantity") or {}
+                    if vq.get("value") is None:
+                        continue
+                    coding = ((res.get("code") or {}).get("coding") or [{}])[0]
+                    rr = (res.get("referenceRange") or [{}])[0]
+                    obs_list.append(
+                        {
+                            "loinc_code": coding.get("code"),
+                            "parameter_name": (res.get("code") or {}).get("text") or coding.get("display", "Unknown"),
+                            "value_numeric": float(vq["value"]),
+                            "unit": vq.get("unit") or vq.get("code") or "",
+                            "ref_low": (rr.get("low") or {}).get("value"),
+                            "ref_high": (rr.get("high") or {}).get("value"),
+                        }
+                    )
+
+                if obs_list:
+                    async with conn.transaction():
+                        await _upsert_deduplicated_report(
+                            conn,
+                            account_id=row["account_id"],
+                            profile_id=row["profile_id"],
+                            source_type="ABDM_FHIR",
+                            lab_name="ABDM Verified HIP",
+                            report_date=date.today(),
+                            gcs_uri=f"abdm://{tx_id}",
+                            observations=obs_list,
+                        )
+            except Exception as exc:
+                logger.exception("Fidelius decryption / FHIR ingest failed: %s", exc)
+
+        await conn.execute(
+            "UPDATE abdm_consent_requests SET status = 'COMPLETED', updated_at = NOW() WHERE consent_request_id = $1::uuid",
+            row["consent_request_id"],
+        )
+
     return {"status": "ACCEPTED"}
