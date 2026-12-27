@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Cloud,
   Download,
@@ -15,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -159,17 +162,665 @@ const MANDATORY_DISCLAIMER =
 const SPECIALIST_MAP = {
   HbA1c: 'Endocrinologist / Diabetologist',
   'Fasting Blood Glucose': 'Endocrinologist / General Physician',
+  'Postprandial Blood Glucose': 'Endocrinologist / General Physician',
+  'Random Blood Glucose': 'Endocrinologist / General Physician',
+  'Total Cholesterol': 'Cardiologist / General Physician',
   'LDL Cholesterol': 'Cardiologist / General Physician',
+  'HDL Cholesterol': 'Cardiologist / General Physician',
+  Triglycerides: 'Cardiologist / General Physician',
   TSH: 'Endocrinologist',
+  'Total T3': 'Endocrinologist',
+  'Total T4': 'Endocrinologist',
+  'Free T3': 'Endocrinologist',
+  'Free T4': 'Endocrinologist',
   Hemoglobin: 'Hematologist / General Physician',
+  'Total Leucocyte Count (WBC)': 'Hematologist / General Physician',
+  'RBC Count': 'Hematologist / General Physician',
+  'Platelet Count': 'Hematologist / General Physician',
+  'Hematocrit (PCV)': 'Hematologist / General Physician',
   Creatinine: 'Nephrologist',
+  'Blood Urea': 'Nephrologist',
+  'Blood Urea Nitrogen (BUN)': 'Nephrologist',
+  eGFR: 'Nephrologist',
+  'Uric Acid': 'Rheumatologist / General Physician',
   'ALT (SGPT)': 'Gastroenterologist / Hepatologist',
+  'AST (SGOT)': 'Gastroenterologist / Hepatologist',
+  'Alkaline Phosphatase (ALP)': 'Gastroenterologist / Hepatologist',
+  GGT: 'Gastroenterologist / Hepatologist',
+  'Total Bilirubin': 'Gastroenterologist / Hepatologist',
+  'Direct Bilirubin': 'Gastroenterologist / Hepatologist',
   'Vitamin D (25-OH)': 'General Physician / Orthopedist',
+  'Vitamin B12': 'General Physician / Neurologist',
+  'Folate (Vitamin B9)': 'General Physician / Hematologist',
+  Ferritin: 'Hematologist / General Physician',
+  'Serum Iron': 'Hematologist / General Physician',
+};
+
+// ============================================================================
+// CLINICAL BIOMARKER CANONICALIZER (UNIFIES LAB NAME SYNONYMS & LOINC CODES)
+// ============================================================================
+const CANONICAL_BIOMARKERS = [
+  // Vitamins & Minerals
+  {
+    name: 'Vitamin B12',
+    loincs: ['2132-9', '14685-2'],
+    aliases: [
+      'vitamin b12',
+      'vit b12',
+      'b12',
+      'cyanocobalamin',
+      'cobalamin',
+      'vitamin b12 cyanocobalamin',
+      'vitamin b12 level',
+      'vitamin b12 active',
+    ],
+  },
+  {
+    name: 'Vitamin D (25-OH)',
+    loincs: ['1989-3', '62292-8', '35365-6', '14635-7'],
+    aliases: [
+      'vitamin d',
+      'vit d',
+      'vitamin d3',
+      'vit d3',
+      'vitamin d total',
+      'vitamin d 25 oh',
+      '25 oh vitamin d',
+      '25 hydroxy vitamin d',
+      '25 hydroxyvitamin d',
+      'vitamin d 25 hydroxy',
+      '25 oh vit d',
+      '25 oh cholecalciferol',
+      'vitamin d 25 oh total',
+    ],
+  },
+  {
+    name: 'Folate (Vitamin B9)',
+    loincs: ['2284-8'],
+    aliases: ['folate', 'folic acid', 'vitamin b9', 'vit b9', 'folate vitamin b9'],
+  },
+  {
+    name: 'Calcium',
+    loincs: ['17861-6', '2000-8'],
+    aliases: ['calcium', 'total calcium', 'calcium total'],
+  },
+  {
+    name: 'Magnesium',
+    loincs: ['19123-9'],
+    aliases: ['magnesium'],
+  },
+  {
+    name: 'Phosphorus',
+    loincs: ['2777-1'],
+    aliases: ['phosphorus', 'inorganic phosphorus', 'phosphate'],
+  },
+  // Complete Blood Count (CBC)
+  {
+    name: 'Total Leucocyte Count (WBC)',
+    loincs: ['6690-2', '26464-8'],
+    aliases: [
+      'total leukocyte count',
+      'total leukocyte count wbc',
+      'total leukocyte count tlc',
+      'leukocyte count',
+      'total wbc count',
+      'total wbc',
+      'wbc count',
+      'wbc',
+      'tlc',
+      'white blood cell count',
+      'white blood cells',
+      'white cell count',
+      'total white blood cell count',
+    ],
+  },
+  {
+    name: 'Hemoglobin',
+    loincs: ['718-7', '20509-6'],
+    aliases: ['hemoglobin', 'hemoglobin hb', 'hb', 'hgb', 'hemoglobin hgb'],
+  },
+  {
+    name: 'RBC Count',
+    loincs: ['789-8', '26453-1'],
+    aliases: [
+      'rbc',
+      'rbc count',
+      'total rbc count',
+      'total rbc',
+      'red blood cell count',
+      'red blood cells',
+      'erythrocyte count',
+    ],
+  },
+  {
+    name: 'Platelet Count',
+    loincs: ['777-3', '26515-7'],
+    aliases: ['platelet count', 'platelets', 'platelet', 'plt', 'thrombocyte count'],
+  },
+  {
+    name: 'Hematocrit (PCV)',
+    loincs: ['4544-3', '20570-8'],
+    aliases: [
+      'hematocrit',
+      'hematocrit pcv',
+      'pcv',
+      'hct',
+      'packed cell volume',
+      'packed cell volume pcv',
+      'pcv packed cell volume',
+    ],
+  },
+  {
+    name: 'MCV',
+    loincs: ['787-2'],
+    aliases: ['mcv', 'mean corpuscular volume', 'mean cell volume', 'mean corpuscular volume mcv'],
+  },
+  {
+    name: 'MCH',
+    loincs: ['785-6'],
+    aliases: ['mch', 'mean corpuscular hemoglobin', 'mean cell hemoglobin'],
+  },
+  {
+    name: 'MCHC',
+    loincs: ['786-4'],
+    aliases: [
+      'mchc',
+      'mean corpuscular hemoglobin concentration',
+      'mean corpuscular hb concentration',
+    ],
+  },
+  {
+    name: 'RDW-CV',
+    loincs: ['788-0'],
+    aliases: ['rdw', 'rdw cv', 'red cell distribution width', 'red cell distribution width cv'],
+  },
+  {
+    name: 'ESR',
+    loincs: ['4537-7', '30341-2'],
+    aliases: ['esr', 'erythrocyte sedimentation rate', 'erythrocyte sedimentation rate esr'],
+  },
+  {
+    name: 'Neutrophils',
+    loincs: ['770-8'],
+    aliases: ['neutrophils', 'neutrophil', 'polymorphs', 'segmented neutrophils'],
+  },
+  {
+    name: 'Lymphocytes',
+    loincs: ['736-9'],
+    aliases: ['lymphocytes', 'lymphocyte'],
+  },
+  {
+    name: 'Monocytes',
+    loincs: ['5905-5'],
+    aliases: ['monocytes', 'monocyte'],
+  },
+  {
+    name: 'Eosinophils',
+    loincs: ['713-8'],
+    aliases: ['eosinophils', 'eosinophil'],
+  },
+  {
+    name: 'Basophils',
+    loincs: ['706-2'],
+    aliases: ['basophils', 'basophil'],
+  },
+  {
+    name: 'Absolute Neutrophil Count',
+    loincs: ['751-8'],
+    aliases: ['absolute neutrophil count', 'absolute neutrophils', 'anc'],
+  },
+  {
+    name: 'Absolute Lymphocyte Count',
+    loincs: ['731-0'],
+    aliases: ['absolute lymphocyte count', 'absolute lymphocytes', 'alc'],
+  },
+  {
+    name: 'Absolute Eosinophil Count',
+    loincs: ['711-2'],
+    aliases: ['absolute eosinophil count', 'absolute eosinophils', 'aec'],
+  },
+  {
+    name: 'Absolute Monocyte Count',
+    loincs: ['742-7'],
+    aliases: ['absolute monocyte count', 'absolute monocytes', 'amc'],
+  },
+  // Diabetes & Glycemic
+  {
+    name: 'HbA1c',
+    loincs: ['4548-4', '17856-6', '4549-2'],
+    aliases: [
+      'hba1c',
+      'a1c',
+      'glycated hemoglobin',
+      'glycated hemoglobin hba1c',
+      'glycosylated hemoglobin',
+      'glycosylated hemoglobin hba1c',
+      'hb a1c',
+    ],
+  },
+  {
+    name: 'Fasting Blood Glucose',
+    loincs: ['1558-6'],
+    aliases: [
+      'fasting blood glucose',
+      'fasting blood sugar',
+      'fasting glucose',
+      'glucose fasting',
+      'blood sugar fasting',
+      'fasting plasma glucose',
+      'fbs',
+      'fpg',
+      'fasting blood sugar fbs',
+    ],
+  },
+  {
+    name: 'Postprandial Blood Glucose',
+    loincs: ['1521-4'],
+    aliases: [
+      'postprandial blood glucose',
+      'post prandial blood glucose',
+      'postprandial blood sugar',
+      'post prandial blood sugar',
+      'glucose pp',
+      'ppbs',
+      'blood sugar pp',
+      'pp blood sugar',
+    ],
+  },
+  {
+    name: 'Random Blood Glucose',
+    loincs: ['2339-0'],
+    aliases: [
+      'random blood glucose',
+      'random blood sugar',
+      'glucose random',
+      'blood sugar random',
+      'rbs',
+    ],
+  },
+  {
+    name: 'Fasting Insulin',
+    loincs: ['20448-7'],
+    aliases: ['fasting insulin', 'insulin fasting'],
+  },
+  // Lipid Profile
+  {
+    name: 'Total Cholesterol',
+    loincs: ['2093-3'],
+    aliases: ['total cholesterol', 'cholesterol total', 'cholesterol'],
+  },
+  {
+    name: 'LDL Cholesterol',
+    loincs: ['13457-7', '18262-6', '2089-1'],
+    aliases: [
+      'ldl cholesterol',
+      'ldl',
+      'ldl c',
+      'ldl cholesterol direct',
+      'ldl direct',
+      'low density lipoprotein',
+      'low density lipoprotein cholesterol',
+    ],
+  },
+  {
+    name: 'HDL Cholesterol',
+    loincs: ['2085-9'],
+    aliases: [
+      'hdl cholesterol',
+      'hdl',
+      'hdl c',
+      'hdl cholesterol direct',
+      'hdl direct',
+      'high density lipoprotein',
+      'high density lipoprotein cholesterol',
+    ],
+  },
+  {
+    name: 'VLDL Cholesterol',
+    loincs: ['13458-5'],
+    aliases: ['vldl cholesterol', 'vldl', 'vldl c', 'very low density lipoprotein'],
+  },
+  {
+    name: 'Non-HDL Cholesterol',
+    loincs: ['43396-1'],
+    aliases: ['non hdl cholesterol', 'non hdl', 'non hdl c'],
+  },
+  {
+    name: 'Triglycerides',
+    loincs: ['2571-8'],
+    aliases: ['triglycerides', 'triglyceride', 'tg', 'tgl'],
+  },
+  // Thyroid Profile
+  {
+    name: 'TSH',
+    loincs: ['3016-3', '11580-8'],
+    aliases: [
+      'tsh',
+      'thyroid stimulating hormone',
+      'thyroid stimulating hormone tsh',
+      'tsh ultrasensitive',
+      'ultrasensitive tsh',
+      'stsh',
+      'tsh 3rd generation',
+    ],
+  },
+  {
+    name: 'Total T3',
+    loincs: ['3053-6'],
+    aliases: ['total t3', 't3', 't3 total', 'triiodothyronine', 'triiodothyronine t3'],
+  },
+  {
+    name: 'Total T4',
+    loincs: ['3026-2'],
+    aliases: ['total t4', 't4', 't4 total', 'thyroxine', 'thyroxine t4'],
+  },
+  {
+    name: 'Free T3',
+    loincs: ['3051-0'],
+    aliases: ['free t3', 'ft3', 'free triiodothyronine', 'free triiodothyronine ft3'],
+  },
+  {
+    name: 'Free T4',
+    loincs: ['3024-7'],
+    aliases: ['free t4', 'ft4', 'free thyroxine', 'free thyroxine ft4'],
+  },
+  // Liver Function Tests (LFT)
+  {
+    name: 'ALT (SGPT)',
+    loincs: ['1742-6'],
+    aliases: [
+      'alt',
+      'sgpt',
+      'alt sgpt',
+      'sgpt alt',
+      'alanine aminotransferase',
+      'alanine transaminase',
+      'alanine aminotransferase alt',
+      'alanine transaminase sgpt',
+    ],
+  },
+  {
+    name: 'AST (SGOT)',
+    loincs: ['1920-8'],
+    aliases: [
+      'ast',
+      'sgot',
+      'ast sgot',
+      'sgot ast',
+      'aspartate aminotransferase',
+      'aspartate transaminase',
+      'aspartate aminotransferase ast',
+      'aspartate transaminase sgot',
+    ],
+  },
+  {
+    name: 'Alkaline Phosphatase (ALP)',
+    loincs: ['6768-6'],
+    aliases: ['alkaline phosphatase', 'alp', 'alkp', 'alkaline phosphatase alp'],
+  },
+  {
+    name: 'GGT',
+    loincs: ['2324-2'],
+    aliases: ['ggt', 'ggtp', 'gamma glutamyl transferase', 'gamma gt', 'gamma glutamyl transpeptidase'],
+  },
+  {
+    name: 'Total Bilirubin',
+    loincs: ['1975-2'],
+    aliases: ['total bilirubin', 'bilirubin total'],
+  },
+  {
+    name: 'Direct Bilirubin',
+    loincs: ['1968-7'],
+    aliases: ['direct bilirubin', 'bilirubin direct', 'conjugated bilirubin'],
+  },
+  {
+    name: 'Indirect Bilirubin',
+    loincs: ['1971-1'],
+    aliases: ['indirect bilirubin', 'bilirubin indirect', 'unconjugated bilirubin'],
+  },
+  {
+    name: 'Total Protein',
+    loincs: ['2885-2'],
+    aliases: ['total protein', 'protein total', 'total proteins'],
+  },
+  {
+    name: 'Albumin',
+    loincs: ['1751-7'],
+    aliases: ['albumin'],
+  },
+  {
+    name: 'Globulin',
+    loincs: ['10834-0'],
+    aliases: ['globulin'],
+  },
+  {
+    name: 'Albumin/Globulin Ratio',
+    loincs: ['1759-0'],
+    aliases: ['a g ratio', 'albumin globulin ratio', 'ag ratio'],
+  },
+  // Kidney Function & Electrolytes (KFT)
+  {
+    name: 'Creatinine',
+    loincs: ['2160-0'],
+    aliases: ['creatinine', 'creatinine serum'],
+  },
+  {
+    name: 'Blood Urea Nitrogen (BUN)',
+    loincs: ['3094-0'],
+    aliases: ['bun', 'blood urea nitrogen', 'blood urea nitrogen bun'],
+  },
+  {
+    name: 'Blood Urea',
+    loincs: ['3091-6'],
+    aliases: ['urea', 'blood urea'],
+  },
+  {
+    name: 'Uric Acid',
+    loincs: ['3084-1'],
+    aliases: ['uric acid'],
+  },
+  {
+    name: 'eGFR',
+    loincs: ['33914-3', '62238-1'],
+    aliases: ['egfr', 'estimated gfr', 'gfr estimated', 'estimated glomerular filtration rate'],
+  },
+  {
+    name: 'Sodium',
+    loincs: ['2951-2'],
+    aliases: ['sodium', 'na', 'sodium na'],
+  },
+  {
+    name: 'Potassium',
+    loincs: ['2823-3'],
+    aliases: ['potassium', 'k', 'potassium k'],
+  },
+  {
+    name: 'Chloride',
+    loincs: ['2075-0'],
+    aliases: ['chloride', 'cl', 'chloride cl'],
+  },
+  // Iron Studies & Inflammation
+  {
+    name: 'Serum Iron',
+    loincs: ['2498-4'],
+    aliases: ['iron', 'serum iron'],
+  },
+  {
+    name: 'Ferritin',
+    loincs: ['2276-4'],
+    aliases: ['ferritin'],
+  },
+  {
+    name: 'TIBC',
+    loincs: ['2500-7'],
+    aliases: ['tibc', 'total iron binding capacity'],
+  },
+  {
+    name: 'C-Reactive Protein (CRP)',
+    loincs: ['1988-5'],
+    aliases: ['crp', 'c reactive protein', 'c reactive protein crp', 'crp quantitative'],
+  },
+  {
+    name: 'hs-CRP',
+    loincs: ['30522-7'],
+    aliases: ['hs crp', 'hscrp', 'high sensitivity crp', 'high sensitivity c reactive protein'],
+  },
+];
+
+const _LOINC_TO_CANONICAL = new Map();
+const _ALIAS_TO_CANONICAL = new Map();
+
+const _normalizeRawTestToken = (str) =>
+  (str || '')
+    .toLowerCase()
+    // Unify British & Indian clinical spelling variants to a single standard form
+    .replace(/leucocyte/g, 'leukocyte')
+    .replace(/haemoglobin/g, 'hemoglobin')
+    .replace(/haematocrit/g, 'hematocrit')
+    .replace(/glycosylated/g, 'glycated')
+    .replace(/oestrogen/g, 'estrogen')
+    .replace(/anaemia/g, 'anemia')
+    // Merge vitamin/alphanumeric hyphenations like "B-12" / "B 12" -> "b12", "D-3" -> "d3"
+    .replace(/\b([a-z])[\s\-_]+(\d+)\b/g, '$1$2')
+    // Replace punctuation & parentheses with spaces so "count(WBC)" -> "count wbc"
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const _stripSampleQualifiers = (normStr) =>
+  normStr
+    .replace(/^(?:s|serum|plasma|whole blood|blood|quantitative|quant)\s+/g, '')
+    .replace(/\s+(?:serum|plasma|whole blood|blood|quantitative|quant|level|levels|test)$/g, '')
+    .trim();
+
+for (const entry of CANONICAL_BIOMARKERS) {
+  for (const code of entry.loincs) {
+    _LOINC_TO_CANONICAL.set(code.toLowerCase(), entry);
+  }
+  const canonicalNorm = _normalizeRawTestToken(entry.name);
+  _ALIAS_TO_CANONICAL.set(canonicalNorm, entry);
+  _ALIAS_TO_CANONICAL.set(_stripSampleQualifiers(canonicalNorm), entry);
+  for (const alias of entry.aliases) {
+    const aNorm = _normalizeRawTestToken(alias);
+    _ALIAS_TO_CANONICAL.set(aNorm, entry);
+    _ALIAS_TO_CANONICAL.set(_stripSampleQualifiers(aNorm), entry);
+  }
+}
+
+const PROTECTED_PAREN_QUALIFIERS = new Set([
+  'direct',
+  'indirect',
+  'total',
+  'free',
+  'fasting',
+  'pp',
+  'postprandial',
+  'random',
+  'hdl',
+  'ldl',
+  'vldl',
+  'igm',
+  'igg',
+  'iga',
+  'abs',
+  'absolute',
+  'ratio',
+]);
+
+/**
+ * Resolves lab-specific biomarker name variations (e.g., "vitamin B-12" vs "Vitamin B12",
+ * "total leucocyte count" vs "total leucocyte count(WBC)") to a single canonical
+ * display name, LOINC code, and grouping key so longitudinal trends never split.
+ */
+const canonicalizeBiomarker = (rawName, rawLoinc = '') => {
+  const cleanRaw = (rawName || '').replace(/\s+/g, ' ').trim();
+  const loincClean = (rawLoinc || '').trim();
+  const validLoinc =
+    loincClean && !['UNMAPPED', 'UNKNOWN', 'N/A', 'NONE'].includes(loincClean.toUpperCase())
+      ? loincClean
+      : '';
+
+  // 1. Exact LOINC match in canonical registry
+  if (validLoinc && _LOINC_TO_CANONICAL.has(validLoinc.toLowerCase())) {
+    const hit = _LOINC_TO_CANONICAL.get(validLoinc.toLowerCase());
+    return {
+      canonicalName: hit.name,
+      loincCode: hit.loincs[0],
+      canonicalKey: `loinc:${hit.loincs[0]}`,
+    };
+  }
+
+  // 2. Dictionary match across normalized full name, qualifier-stripped name, and non-parenthetical base
+  const fullNorm = _normalizeRawTestToken(cleanRaw);
+  const withoutParensRaw = cleanRaw.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const withoutParensNorm = _normalizeRawTestToken(withoutParensRaw);
+
+  const candidates = [
+    fullNorm,
+    _stripSampleQualifiers(fullNorm),
+    withoutParensNorm,
+    _stripSampleQualifiers(withoutParensNorm),
+  ].filter(Boolean);
+
+  for (const cand of candidates) {
+    if (_ALIAS_TO_CANONICAL.has(cand)) {
+      const hit = _ALIAS_TO_CANONICAL.get(cand);
+      return {
+        canonicalName: hit.name,
+        loincCode: hit.loincs[0],
+        canonicalKey: `loinc:${hit.loincs[0]}`,
+      };
+    }
+  }
+
+  // 3. Check parenthetical abbreviation (e.g., "Some Lab Header (WBC)" or "(SGPT)")
+  const parenMatches = [...cleanRaw.matchAll(/\(([^)]+)\)/g)];
+  for (const m of parenMatches) {
+    const insideNorm = _normalizeRawTestToken(m[1]);
+    if (insideNorm && !PROTECTED_PAREN_QUALIFIERS.has(insideNorm) && _ALIAS_TO_CANONICAL.has(insideNorm)) {
+      const hit = _ALIAS_TO_CANONICAL.get(insideNorm);
+      return {
+        canonicalName: hit.name,
+        loincCode: hit.loincs[0],
+        canonicalKey: `loinc:${hit.loincs[0]}`,
+      };
+    }
+  }
+
+  // 4. Safe algorithmic fallback for custom/unlisted tests:
+  //    Normalizes hyphens ("B-6" -> "B6"), British/US spellings, extra spaces,
+  //    and non-qualifying trailing acronyms like "(ABC)" while preserving clinically
+  //    distinct qualifiers (Direct/Indirect/Total/Free/Fasting/PP/HDL/LDL/IgM/IgG).
+  let fallbackBase = cleanRaw;
+  const trailingAcronym = fallbackBase.match(/^(.*?)\s*\(([A-Za-z0-9\-\s]{2,8})\)\s*$/);
+  if (trailingAcronym) {
+    const innerNorm = _normalizeRawTestToken(trailingAcronym[2]);
+    const isShortAcronym = /^[A-Z0-9\-]{2,6}$/.test(trailingAcronym[2].trim());
+    if (isShortAcronym && !PROTECTED_PAREN_QUALIFIERS.has(innerNorm)) {
+      fallbackBase = trailingAcronym[1].trim();
+    }
+  }
+  const fallbackKey =
+    _stripSampleQualifiers(_normalizeRawTestToken(fallbackBase)) || fullNorm || cleanRaw.toLowerCase();
+
+  return {
+    canonicalName: cleanRaw || 'Unknown Parameter',
+    loincCode: validLoinc,
+    canonicalKey: validLoinc ? `loinc:${validLoinc.toLowerCase()}` : `name:${fallbackKey}`,
+  };
 };
 
 // ============================================================================
 // HELPERS: DATES, DEDUPLICATION, FUZZY MATCHING & TREND ENGINE
 // ============================================================================
+const getTodayYmd = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 const addDaysIso = (baseDate, days) => {
   const d = new Date(baseDate.getTime() + days * 24 * 60 * 60 * 1000);
   return d.toISOString();
@@ -188,16 +839,64 @@ const formatShortDate = (isoOrYmd) => {
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
-const normalizeSourceKey = (sourceType, sourceName) => {
-  const cleanName = (sourceName || sourceType || 'unknown')
+const formatDateTime = (isoStr) => {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return isoStr;
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const normalizeTextKey = (value) =>
+  (value || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
-  return `${(sourceType || 'SCAN_UPLOAD').toUpperCase()}::${cleanName}`;
+
+const normalizeSourceKey = (_sourceType, sourceName) =>
+  normalizeTextKey(sourceName || _sourceType || 'unknown');
+
+const buildSourceDateDedupKey = (profileId, sourceType, sourceName, reportDate) => {
+  const datePart = typeof reportDate === 'string' && reportDate.length >= 10 ? reportDate.slice(0, 10) : '';
+  return `${(profileId || '').toLowerCase().trim()}::${normalizeSourceKey(sourceType, sourceName)}::${datePart}`;
 };
 
-const buildSourceDateDedupKey = (profileId, sourceType, sourceName, reportDate) =>
-  `${profileId}::${normalizeSourceKey(sourceType, sourceName)}::${reportDate}`;
+/**
+ * Checks if an active (non-deleted) report already exists matching the same
+ * Profile (by profile_id or normalized profile full_name) + Lab Name + Test Date.
+ */
+const findDuplicateActiveReport = (
+  allReports,
+  allProfiles,
+  { profileId, profileName, labName, testDate }
+) => {
+  const targetLab = normalizeTextKey(labName);
+  const targetDate =
+    typeof testDate === 'string' && testDate.length >= 10 ? testDate.slice(0, 10) : '';
+  const targetProfName = normalizeTextKey(profileName);
+  if (!targetLab || !targetDate) return null;
+
+  return (
+    allReports.find((r) => {
+      if (r.deleted_at) return false;
+      const repDate = typeof r.report_date === 'string' ? r.report_date.slice(0, 10) : '';
+      const repLab = normalizeTextKey(r.source_name || r.lab_name);
+      if (repDate !== targetDate || repLab !== targetLab) return false;
+
+      if (profileId && r.profile_id === profileId) return true;
+      if (targetProfName) {
+        const repProf = allProfiles.find((p) => p.profile_id === r.profile_id);
+        if (repProf && normalizeTextKey(repProf.full_name) === targetProfName) return true;
+      }
+      return false;
+    }) || null
+  );
+};
 
 const computeTokenSimilarity = (a, b) => {
   const norm = (s) =>
@@ -236,9 +935,166 @@ const evaluateFlag = (value, refLow, refHigh) => {
 };
 
 /**
- * Deduplicates active reports and their biomarker observations based on (source, report_date).
- * If two active reports for the same profile share the exact same source + report_date,
- * observations are merged by (loinc_code / parameter) keeping the newest entry so charts never double-count.
+ * Normalizes a single lab observation coming from either frontend demo objects
+ * (`parameter`, `value`, `report_date`) or PostgreSQL/FastAPI payloads
+ * (`parameter_name`, `value_numeric`, `observed_at`, `lab_name`), and resolves
+ * test-name synonyms into a single canonical biomarker + LOINC code.
+ */
+const normalizeObservationRecord = (obs, fallback = {}) => {
+  if (!obs || typeof obs !== 'object') return null;
+  const rawParameter = (obs.raw_parameter || obs.parameter || obs.parameter_name || obs.name || '').trim();
+  const rawVal = obs.value ?? obs.value_numeric;
+  const numericVal = rawVal !== null && rawVal !== undefined && rawVal !== '' ? Number(rawVal) : NaN;
+  if (!rawParameter || Number.isNaN(numericVal)) return null;
+
+  const { canonicalName, loincCode, canonicalKey } = canonicalizeBiomarker(
+    rawParameter,
+    obs.loinc_code || ''
+  );
+
+  const refLow = obs.ref_low != null && obs.ref_low !== '' ? Number(obs.ref_low) : null;
+  const refHigh = obs.ref_high != null && obs.ref_high !== '' ? Number(obs.ref_high) : null;
+  const rawDate = obs.report_date || obs.observed_at || obs.date || fallback.report_date || '';
+  const reportDate = typeof rawDate === 'string' && rawDate.length >= 10 ? rawDate.slice(0, 10) : rawDate;
+
+  return {
+    ...obs,
+    parameter: canonicalName,
+    raw_parameter: rawParameter,
+    canonical_key: canonicalKey,
+    loinc_code: loincCode,
+    value: numericVal,
+    unit: (obs.unit || '').trim(),
+    ref_low: Number.isNaN(refLow) ? null : refLow,
+    ref_high: Number.isNaN(refHigh) ? null : refHigh,
+    flag: obs.flag || evaluateFlag(numericVal, refLow, refHigh),
+    report_id: obs.report_id || fallback.report_id || '',
+    report_date: reportDate,
+    source_type: obs.source_type || fallback.source_type || 'SCAN_UPLOAD',
+    source_name: obs.source_name || obs.lab_name || fallback.source_name || 'Lab Report',
+  };
+};
+
+const normalizeReportRecord = (rep) => {
+  const sourceName = rep.source_name || rep.lab_name || rep.source_type || 'Lab Report';
+  const rawDate = rep.report_date || '';
+  const reportDate = typeof rawDate === 'string' && rawDate.length >= 10 ? rawDate.slice(0, 10) : rawDate;
+  const uploadedAt = rep.uploaded_at || rep.created_at || '';
+  const fallback = {
+    report_id: rep.report_id,
+    report_date: reportDate,
+    source_type: rep.source_type || 'SCAN_UPLOAD',
+    source_name: sourceName,
+  };
+  const observations = (rep.observations || [])
+    .map((o) => normalizeObservationRecord(o, fallback))
+    .filter(Boolean);
+
+  return {
+    ...rep,
+    source_name: sourceName,
+    report_date: reportDate,
+    uploaded_at: uploadedAt,
+    created_at: uploadedAt || rep.created_at || '',
+    observations,
+  };
+};
+
+/**
+ * Normalizes payloads returned by GET /api/v1/profiles/{id}/analytics or
+ * POST /api/v1/reports/confirm-profile, merging synonym categories (e.g.,
+ * "vitamin B-12" + "Vitamin B12") into unified longitudinal timelines.
+ */
+const normalizeBackendAnalytics = (payload) => {
+  if (!payload || typeof payload !== 'object') return null;
+  const root = payload.analytics_report || payload.analytics || payload;
+  const rawParams = root.parameters || root.trends || null;
+
+  if (Array.isArray(rawParams) && rawParams.length > 0) {
+    const dedupObsMap = new Map();
+
+    for (const p of rawParams) {
+      const paramName = (p.parameter || p.parameter_name || p.name || '').trim();
+      if (!paramName) continue;
+      const unit = (p.unit || '').trim();
+      const refLow = p.ref_low != null && p.ref_low !== '' ? Number(p.ref_low) : null;
+      const refHigh = p.ref_high != null && p.ref_high !== '' ? Number(p.ref_high) : null;
+
+      const rawHistory = p.history || p.readings || p.points || p.data_points || [];
+      let normalizedHistory = rawHistory
+        .map((h) =>
+          normalizeObservationRecord(
+            {
+              ...h,
+              raw_parameter: h.raw_parameter || h.parameter || h.parameter_name || paramName,
+              parameter: paramName,
+              loinc_code: h.loinc_code || p.loinc_code,
+              unit: h.unit || unit,
+              ref_low: h.ref_low ?? refLow,
+              ref_high: h.ref_high ?? refHigh,
+            },
+            {
+              report_date: p.latest_date || '',
+              source_name: p.source_name || p.lab_name || 'Lab Report',
+            }
+          )
+        )
+        .filter(Boolean);
+
+      if (
+        normalizedHistory.length === 0 &&
+        p.latest_value != null &&
+        !Number.isNaN(Number(p.latest_value))
+      ) {
+        const single = normalizeObservationRecord(
+          {
+            parameter: paramName,
+            loinc_code: p.loinc_code,
+            value: Number(p.latest_value),
+            unit,
+            ref_low: refLow,
+            ref_high: refHigh,
+            flag: p.latest_flag,
+            report_id: p.report_id || `${paramName}-latest`,
+            report_date: (p.latest_date || '').slice(0, 10),
+            source_name: p.source_name || p.lab_name || 'Lab Report',
+            source_type: p.source_type || 'SCAN_UPLOAD',
+          }
+        );
+        if (single) normalizedHistory = [single];
+      }
+
+      for (const obs of normalizedHistory) {
+        // Deduplicate by (normalized lab name + test date + canonical biomarker) so duplicate
+        // uploads of the same lab report never plot duplicate points in Longitudinal Trends.
+        const labNorm = normalizeTextKey(obs.source_name || obs.source_type || 'lab');
+        const scopeKey =
+          labNorm && obs.report_date
+            ? `${labNorm}::${obs.report_date}`
+            : `${obs.report_id || 'rpt'}::${obs.report_date}`;
+        const obsKey = `${scopeKey}::${obs.canonical_key}`;
+        dedupObsMap.set(obsKey, obs);
+      }
+    }
+
+    const flatObservations = Array.from(dedupObsMap.values());
+    const merged = buildLongitudinalAnalytics(flatObservations);
+    return { ...merged, flatObservations };
+  }
+
+  const rawObs = root.observations || root.lab_observations || null;
+  if (Array.isArray(rawObs) && rawObs.length > 0) {
+    const flatObservations = rawObs.map((o) => normalizeObservationRecord(o)).filter(Boolean);
+    const built = buildLongitudinalAnalytics(flatObservations);
+    return { ...built, flatObservations };
+  }
+
+  return { parameters: [], persistentAlerts: [], flatObservations: [] };
+};
+
+/**
+ * Deduplicates active reports and their biomarker observations based on (source, report_date)
+ * and canonical biomarker identity so synonym variants on the same report/date never double-count.
  */
 function deduplicateActiveReports(reports) {
   const activeReports = reports.filter((r) => !r.deleted_at);
@@ -260,19 +1116,22 @@ function deduplicateActiveReports(reports) {
       rep.report_date
     );
 
+    const repFallback = {
+      report_id: rep.report_id,
+      report_date: rep.report_date,
+      source_type: rep.source_type,
+      source_name: rep.source_name,
+    };
+
     if (!bySourceDate.has(dedupKey)) {
       const obsMap = new Map();
-      for (const obs of rep.observations || []) {
-        const paramKey = (obs.loinc_code || obs.parameter || '').toLowerCase().trim();
+      for (const rawObs of rep.observations || []) {
+        const obs = normalizeObservationRecord(rawObs, repFallback);
+        if (!obs) continue;
+        const paramKey = obs.canonical_key || (obs.loinc_code || obs.parameter || '').toLowerCase().trim();
         if (!paramKey) continue;
         if (obsMap.has(paramKey)) duplicateObservationsSkipped += 1;
-        obsMap.set(paramKey, {
-          ...obs,
-          report_id: rep.report_id,
-          report_date: rep.report_date,
-          source_type: rep.source_type,
-          source_name: rep.source_name,
-        });
+        obsMap.set(paramKey, obs);
       }
       bySourceDate.set(dedupKey, {
         ...rep,
@@ -284,17 +1143,13 @@ function deduplicateActiveReports(reports) {
       duplicateReportsCollapsed += 1;
       const existing = bySourceDate.get(dedupKey);
       existing.merged_report_ids.push(rep.report_id);
-      for (const obs of rep.observations || []) {
-        const paramKey = (obs.loinc_code || obs.parameter || '').toLowerCase().trim();
+      for (const rawObs of rep.observations || []) {
+        const obs = normalizeObservationRecord(rawObs, repFallback);
+        if (!obs) continue;
+        const paramKey = obs.canonical_key || (obs.loinc_code || obs.parameter || '').toLowerCase().trim();
         if (!paramKey) continue;
         if (existing.obsMap.has(paramKey)) duplicateObservationsSkipped += 1;
-        existing.obsMap.set(paramKey, {
-          ...obs,
-          report_id: rep.report_id,
-          report_date: rep.report_date,
-          source_type: rep.source_type,
-          source_name: rep.source_name,
-        });
+        existing.obsMap.set(paramKey, obs);
       }
     }
   }
@@ -315,18 +1170,19 @@ function deduplicateActiveReports(reports) {
 }
 
 function buildLongitudinalAnalytics(flatObservations) {
-  const byParam = new Map();
-  for (const obs of flatObservations) {
-    const key = obs.parameter;
-    if (!key) continue;
-    if (!byParam.has(key)) byParam.set(key, []);
-    byParam.get(key).push(obs);
+  const byCanonical = new Map();
+  for (const rawObs of flatObservations) {
+    const obs = rawObs.canonical_key ? rawObs : normalizeObservationRecord(rawObs);
+    if (!obs || !obs.parameter) continue;
+    const key = obs.canonical_key || obs.parameter.toLowerCase();
+    if (!byCanonical.has(key)) byCanonical.set(key, []);
+    byCanonical.get(key).push(obs);
   }
 
   const parameters = [];
   const persistentAlerts = [];
 
-  for (const [paramName, list] of byParam.entries()) {
+  for (const [, list] of byCanonical.entries()) {
     const sorted = [...list].sort(
       (a, b) => new Date(a.report_date).getTime() - new Date(b.report_date).getTime()
     );
@@ -337,6 +1193,8 @@ function buildLongitudinalAnalytics(flatObservations) {
     }));
 
     const latest = enriched[enriched.length - 1];
+    // Choose the cleanest display name (prefer canonical title-cased name when unlisted)
+    const paramName = latest.parameter;
     const prev = enriched.length > 1 ? enriched[enriched.length - 2] : null;
     let direction = 'Baseline';
     if (prev) {
@@ -634,6 +1492,315 @@ function TrendLineChart({ param }) {
 }
 
 // ============================================================================
+// ANIMATED ORGAN-LOOP UPLOAD BUSY OVERLAY (INLINE CLINICAL SVGS)
+// ============================================================================
+const ORGAN_UPLOAD_STEPS = [
+  {
+    id: 'heart',
+    label: 'Heart',
+    panel: 'Cardiovascular & Lipid Panel',
+    accentBg: 'bg-rose-50 border-rose-200 text-rose-600',
+    ringColor: 'border-t-rose-500',
+    dotColor: 'bg-rose-500',
+    renderSvg: (cls) => (
+      <svg viewBox="0 0 64 64" fill="none" className={cls} aria-hidden="true">
+        <path
+          d="M27 12v8m10-10v11m-17 0c-6.5 1.5-10 7.5-9.5 15.5C11.3 49 23.5 56 32 58c10-2 20.5-10.5 21-22.5.4-8.2-4.2-14.3-11-15.5-4.3-.8-7.4 1.3-9.5 3.6-1.8-2.2-5-4.2-12.5-2.6Z"
+          stroke="currentColor"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M24 35h5l3-7 4 13 3-6h5"
+          stroke="currentColor"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'lungs',
+    label: 'Lungs',
+    panel: 'Hematology & Oxygenation (CBC)',
+    accentBg: 'bg-sky-50 border-sky-200 text-sky-600',
+    ringColor: 'border-t-sky-500',
+    dotColor: 'bg-sky-500',
+    renderSvg: (cls) => (
+      <svg viewBox="0 0 64 64" fill="none" className={cls} aria-hidden="true">
+        <path
+          d="M32 10v22m0-6-7 6m7-6 7 6"
+          stroke="currentColor"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M25 22c-7.5 1-14 10-14 21 0 6.5 3.8 10 8.5 10 4 0 7.5-2.5 8.5-7V26c0-2.5-1.2-4.3-3-4Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M39 22c7.5 1 14 10 14 21 0 6.5-3.8 10-8.5 10-4 0-7.5-2.5-8.5-7V26c0-2.5 1.2-4.3 3-4Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'liver',
+    label: 'Liver',
+    panel: 'Hepatic & Liver Function (LFT)',
+    accentBg: 'bg-amber-50 border-amber-200 text-amber-600',
+    ringColor: 'border-t-amber-500',
+    dotColor: 'bg-amber-500',
+    renderSvg: (cls) => (
+      <svg viewBox="0 0 64 64" fill="none" className={cls} aria-hidden="true">
+        <path
+          d="M11 32c0-10.5 9-17 22-17 10 0 20 3.2 20 9.5 0 4.5-4.5 7.5-10.5 8.8-5.2 1.1-9.5 3.6-12.5 8.2-3.2 4.8-7.5 7.5-12 7.5-4.5 0-7-4.5-7-17Z"
+          stroke="currentColor"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M31 15.5c-.5 7-2.5 12-7 16.5"
+          stroke="currentColor"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'kidneys',
+    label: 'Kidneys',
+    panel: 'Renal Function & Electrolytes (KFT)',
+    accentBg: 'bg-violet-50 border-violet-200 text-violet-600',
+    ringColor: 'border-t-violet-500',
+    dotColor: 'bg-violet-500',
+    renderSvg: (cls) => (
+      <svg viewBox="0 0 64 64" fill="none" className={cls} aria-hidden="true">
+        <path
+          d="M23 16c-7.5 0-12 6.8-12 15.5S15.5 47 22.5 47c4.2 0 6.5-2.8 6.5-6.5 0-3-2-4.8-2-9s2-6 2-9c0-3.7-2.2-6.5-6-6.5Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M41 16c7.5 0 12 6.8 12 15.5S48.5 47 41.5 47c-4.2 0-6.5-2.8-6.5-6.5 0-3 2-4.8 2-9s-2-6-2-9c0-3.7 2.2-6.5 6-6.5Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M28 35c2 3 2.5 9 2.5 18M36 35c-2 3-2.5 9-2.5 18"
+          stroke="currentColor"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'brain',
+    label: 'Brain',
+    panel: 'Vitamins (B12 / D) & Metabolic Health',
+    accentBg: 'bg-emerald-50 border-emerald-200 text-emerald-600',
+    ringColor: 'border-t-emerald-500',
+    dotColor: 'bg-emerald-500',
+    renderSvg: (cls) => (
+      <svg viewBox="0 0 64 64" fill="none" className={cls} aria-hidden="true">
+        <path
+          d="M32 15c-4.5-3.2-12-1.8-14 4-5 1.5-7.5 7-5.5 12.2-3 4.2-1.5 11.2 4 13.3 1.5 5 8 7.5 13 4.5 1.1-.6 2-1.4 2.5-2.4V15Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M32 15c4.5-3.2 12-1.8 14 4 5 1.5 7.5 7 5.5 12.2 3 4.2 1.5 11.2-4 13.3-1.5 5-8 7.5-13 4.5-1.1-.6-2-1.4-2.5-2.4V15Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+        <path
+          d="M22 28c2.5 0 4.5 1.8 4.5 4M42 28c-2.5 0-4.5 1.8-4.5 4M23 40c2.2 0 4-1.5 4.5-3.5M41 40c-2.2 0-4-1.5-4.5-3.5"
+          stroke="currentColor"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: 'thyroid',
+    label: 'Thyroid',
+    panel: 'Endocrine & Glycemic Trends (TSH / HbA1c)',
+    accentBg: 'bg-cyan-50 border-cyan-200 text-cyan-600',
+    ringColor: 'border-t-cyan-500',
+    dotColor: 'bg-cyan-500',
+    renderSvg: (cls) => (
+      <svg viewBox="0 0 64 64" fill="none" className={cls} aria-hidden="true">
+        <path
+          d="M32 10v44"
+          stroke="currentColor"
+          strokeWidth="2.8"
+          strokeLinecap="round"
+          strokeDasharray="3 4"
+        />
+        <path
+          d="M28 31c-2-8-6-13-11-12-4.8 1-7.5 7.5-6.5 15.5 1 7.8 4.8 13 10 12.5 3.6-.3 6-4.2 7.5-9h8c1.5 4.8 3.9 8.7 7.5 9 5.2.5 9-4.7 10-12.5 1-8-1.7-14.5-6.5-15.5-5-1-9 4-11 12h-8Z"
+          stroke="currentColor"
+          strokeWidth="3"
+          strokeLinejoin="round"
+          fill="currentColor"
+          fillOpacity="0.14"
+        />
+      </svg>
+    ),
+  },
+];
+
+function OrganUploadBusyOverlay({ visible, fileName, phaseLabel }) {
+  const [organIdx, setOrganIdx] = useState(0);
+
+  useEffect(() => {
+    if (!visible) {
+      setOrganIdx(0);
+      return undefined;
+    }
+    const interval = setInterval(() => {
+      setOrganIdx((prev) => (prev + 1) % ORGAN_UPLOAD_STEPS.length);
+    }, 950);
+    return () => clearInterval(interval);
+  }, [visible]);
+
+  if (!visible) return null;
+
+  const current = ORGAN_UPLOAD_STEPS[organIdx];
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
+      className="fixed inset-0 z-[55] bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <style>{`
+        @keyframes medsaarOrganPop {
+          0% { opacity: 0; transform: scale(0.82); }
+          20% { opacity: 1; transform: scale(1.04); }
+          50% { opacity: 1; transform: scale(1); }
+          85% { opacity: 1; transform: scale(1.03); }
+          100% { opacity: 0.9; transform: scale(0.98); }
+        }
+        @keyframes medsaarProgressSlide {
+          0% { transform: translateX(-100%); }
+          100% { transform: translateX(260%); }
+        }
+      `}</style>
+
+      <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 p-6 text-center space-y-5">
+        {/* Top Status Pill */}
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-bold">
+          <FileUp className="w-3.5 h-3.5 animate-bounce" />
+          <span>{phaseLabel || 'Uploading & Analyzing Medical Report'}</span>
+        </div>
+
+        {/* Central Spinning Busy Ring + Looping Organ Icon */}
+        <div className="relative mx-auto w-32 h-32 flex items-center justify-center">
+          {/* Outer spinning ring */}
+          <div
+            className={`absolute inset-0 rounded-full border-4 border-slate-200 ${current.ringColor} animate-spin`}
+            style={{ animationDuration: '1.15s' }}
+          />
+          {/* Inner subtle pulsing halo */}
+          <div
+            className={`w-24 h-24 rounded-full border-2 flex items-center justify-center shadow-inner transition-colors duration-300 ${current.accentBg}`}
+          >
+            <div
+              key={current.id}
+              style={{ animation: 'medsaarOrganPop 0.95s ease-in-out' }}
+              className="flex items-center justify-center"
+            >
+              {current.renderSvg('w-14 h-14')}
+            </div>
+          </div>
+        </div>
+
+        {/* Dynamic Organ & File Readout */}
+        <div className="space-y-1">
+          <h3 className="text-base font-bold text-slate-900">
+            Scanning {current.label} Biomarkers...
+          </h3>
+          <p className="text-xs font-medium text-slate-600">{current.panel}</p>
+          {fileName && (
+            <p className="text-[11px] font-mono text-slate-400 truncate max-w-xs mx-auto pt-1">
+              {fileName}
+            </p>
+          )}
+        </div>
+
+        {/* Looping Organ Strip Indicators */}
+        <div className="grid grid-cols-6 gap-1.5 pt-1">
+          {ORGAN_UPLOAD_STEPS.map((step, idx) => {
+            const isActive = idx === organIdx;
+            return (
+              <div
+                key={step.id}
+                className={`flex flex-col items-center gap-1 p-1.5 rounded-xl border transition-all duration-300 ${
+                  isActive
+                    ? `${step.accentBg} scale-105 shadow-xs font-bold`
+                    : 'bg-slate-50 border-slate-100 text-slate-400 opacity-65'
+                }`}
+              >
+                {step.renderSvg('w-5 h-5')}
+                <span className="text-[9px] leading-none truncate w-full text-center">
+                  {step.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Indeterminate Shimmer Progress Bar */}
+        <div className="space-y-1.5">
+          <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden relative">
+            <div
+              className="absolute inset-y-0 left-0 w-2/5 rounded-full bg-gradient-to-r from-blue-500 via-emerald-500 to-blue-600"
+              style={{ animation: 'medsaarProgressSlide 1.4s ease-in-out infinite' }}
+            />
+          </div>
+          <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>Zero-PII encrypted upload • Main dashboard will activate automatically</span>
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
 // MAIN APPLICATION
 // ============================================================================
 export default function App() {
@@ -655,9 +1822,15 @@ export default function App() {
   const recaptchaVerifierRef = useRef(null);
   const firebaseConfirmRef = useRef(null);
 
+  // Synchronous refs preventing duplicate profile/report creation on rapid clicks
+  const profileSaveLockRef = useRef(false);
+  const hitlLockRef = useRef(false);
+  const fileInputRef = useRef(null);
+
   // Core clinical vault state (Profiles & Reports)
   const [profiles, setProfiles] = useState(DEFAULT_MODE === 'LIVE' ? [] : SEED_PROFILES);
   const [reports, setReports] = useState(DEFAULT_MODE === 'LIVE' ? [] : SEED_REPORTS);
+  const [liveAnalyticsByProfile, setLiveAnalyticsByProfile] = useState({});
   const [selectedProfileId, setSelectedProfileId] = useState(
     DEFAULT_MODE === 'LIVE' ? null : SEED_PROFILES[0].profile_id
   );
@@ -667,21 +1840,33 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('ANALYTICS'); // ANALYTICS | REPORTS | UPLOAD_ABDM
   const [selectedParamName, setSelectedParamName] = useState('HbA1c');
   const [showDeletedReports, setShowDeletedReports] = useState(true);
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportAbnormalOnly, setReportAbnormalOnly] = useState(false);
+  const [expandedReportIds, setExpandedReportIds] = useState({});
   const [toast, setToast] = useState(null);
 
-  // Modals: Profile Create/Edit, Soft-Delete Confirmation, 75% HITL Profile Confirm
+  // Modals: Profile Create/Edit, Soft-Delete Confirmation, Smart Profile Match HITL
   const [profileModal, setProfileModal] = useState(null);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileModalError, setProfileModalError] = useState('');
   const [confirmModal, setConfirmModal] = useState(null);
   const [hitlModal, setHitlModal] = useState(null);
 
-  // Upload & ABHA Live Pull state
+  // Upload & ABHA Live Pull state (LIVE mode leaves lab/test date blank so OCR extracts real values)
   const [uploadSourceType, setUploadSourceType] = useState('SCAN_UPLOAD');
-  const [uploadSourceName, setUploadSourceName] = useState('Dr. Lal PathLabs');
-  const [uploadReportDate, setUploadReportDate] = useState('2026-12-10');
+  const [uploadSourceName, setUploadSourceName] = useState(
+    DEFAULT_MODE === 'LIVE' ? '' : 'Dr. Lal PathLabs'
+  );
+  const [uploadReportDate, setUploadReportDate] = useState(
+    DEFAULT_MODE === 'LIVE' ? '' : getTodayYmd()
+  );
   const [uploadPatientName, setUploadPatientName] = useState('Rajesh K. Sharma');
+  const [uploadPatientAge, setUploadPatientAge] = useState('48');
+  const [uploadPatientGender, setUploadPatientGender] = useState('female');
   const [uploadFile, setUploadFile] = useState(null);
   const [uploadFileName, setUploadFileName] = useState('');
   const [uploadBusy, setUploadBusy] = useState(false);
+  const [hitlSubmitting, setHitlSubmitting] = useState(false);
   const [uploadBanner, setUploadBanner] = useState(null);
 
   // ABHA V3 Live Pull state
@@ -726,30 +1911,77 @@ export default function App() {
 
   useEffect(() => () => resetRecaptcha(), [resetRecaptcha]);
 
-  // Fetch active and soft-deleted reports for the selected profile in LIVE mode
+  // Fetch active/soft-deleted reports AND longitudinal analytics for the selected profile in LIVE mode
   const fetchLiveReportsForProfile = useCallback(
     async (profileId, overrideToken = null) => {
       const authToken = overrideToken || token;
       if (mode !== 'LIVE' || !authToken || !profileId) return;
       setLoadingReports(true);
       try {
-        const res = await fetch(
-          `${API_BASE}/v1/profiles/${profileId}/reports?include_deleted=true`,
-          {
+        const [repRes, anaRes] = await Promise.all([
+          fetch(`${API_BASE}/v1/profiles/${profileId}/reports?include_deleted=true`, {
             headers: { Authorization: `Bearer ${authToken}` },
             cache: 'no-store',
-          }
-        );
-        if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.detail || `HTTP ${res.status}`);
+          }),
+          fetch(`${API_BASE}/v1/profiles/${profileId}/analytics`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+            cache: 'no-store',
+          }).catch(() => null),
+        ]);
+
+        let fetchedReports = [];
+        if (repRes.ok) {
+          const data = await repRes.json().catch(() => ({}));
+          fetchedReports = (data.reports || []).map((r) => normalizeReportRecord(r));
+        } else if (repRes.status !== 404) {
+          const errBody = await repRes.json().catch(() => ({}));
+          throw new Error(errBody.detail || `HTTP ${repRes.status}`);
         }
-        const data = await res.json();
-        const fetched = data.reports || [];
+
+        let parsedAnalytics = null;
+        if (anaRes && anaRes.ok) {
+          const anaData = await anaRes.json().catch(() => null);
+          parsedAnalytics = normalizeBackendAnalytics(anaData);
+        }
+
+        // Hydrate observations onto reports when /reports does not embed nested observations
+        if (parsedAnalytics && parsedAnalytics.flatObservations.length > 0) {
+          const obsByReportId = new Map();
+          const obsByDate = new Map();
+          for (const obs of parsedAnalytics.flatObservations) {
+            if (obs.report_id) {
+              if (!obsByReportId.has(obs.report_id)) obsByReportId.set(obs.report_id, []);
+              obsByReportId.get(obs.report_id).push(obs);
+            }
+            if (obs.report_date) {
+              if (!obsByDate.has(obs.report_date)) obsByDate.set(obs.report_date, []);
+              obsByDate.get(obs.report_date).push(obs);
+            }
+          }
+          fetchedReports = fetchedReports.map((rep) => {
+            if (rep.observations && rep.observations.length > 0) return rep;
+            const matched =
+              obsByReportId.get(rep.report_id) ||
+              (!rep.deleted_at && obsByDate.get(rep.report_date)) ||
+              [];
+            return { ...rep, observations: matched };
+          });
+        }
+
         setReports((prev) => [
           ...prev.filter((r) => r.profile_id !== profileId),
-          ...fetched,
+          ...fetchedReports,
         ]);
+
+        if (parsedAnalytics) {
+          setLiveAnalyticsByProfile((prev) => ({
+            ...prev,
+            [profileId]: {
+              parameters: parsedAnalytics.parameters,
+              persistentAlerts: parsedAnalytics.persistentAlerts,
+            },
+          }));
+        }
       } catch (err) {
         showToast(`Could not load reports: ${err.message}`, 'error');
       } finally {
@@ -793,10 +2025,19 @@ export default function App() {
     return deduplicateActiveReports(profileReports);
   }, [profileReports, selectedProfile]);
 
-  const analytics = useMemo(
-    () => buildLongitudinalAnalytics(dedupSummary.flatObservations),
-    [dedupSummary.flatObservations]
-  );
+  const analytics = useMemo(() => {
+    if (!selectedProfile || selectedProfile.deleted_at) {
+      return { parameters: [], persistentAlerts: [] };
+    }
+    const localAnalytics = buildLongitudinalAnalytics(dedupSummary.flatObservations);
+    if (localAnalytics.parameters.length > 0) {
+      return localAnalytics;
+    }
+    if (mode === 'LIVE' && liveAnalyticsByProfile[selectedProfile.profile_id]) {
+      return liveAnalyticsByProfile[selectedProfile.profile_id];
+    }
+    return localAnalytics;
+  }, [dedupSummary.flatObservations, mode, selectedProfile, liveAnalyticsByProfile]);
 
   const activeParam = useMemo(() => {
     if (!analytics.parameters.length) return null;
@@ -805,6 +2046,32 @@ export default function App() {
       analytics.parameters[0]
     );
   }, [analytics.parameters, selectedParamName]);
+
+  // Real-time duplicate check inside HITL modal by Profile (ID/Name) + Lab Name + Test Date
+  const hitlDuplicateReport = useMemo(() => {
+    if (!hitlModal) return null;
+    const labName = hitlModal.extractedLabName || '';
+    const testDate = hitlModal.extractedReportDate || '';
+    if (!labName || !testDate) return null;
+
+    if (hitlModal.actionMode === 'CREATE_NEW') {
+      const targetName = hitlModal.newProfileData?.full_name || hitlModal.extractedName || '';
+      return findDuplicateActiveReport(reports, profiles, {
+        profileId: null,
+        profileName: targetName,
+        labName,
+        testDate,
+      });
+    }
+
+    const chosenProf = profiles.find((p) => p.profile_id === hitlModal.chosenProfileId);
+    return findDuplicateActiveReport(reports, profiles, {
+      profileId: hitlModal.chosenProfileId,
+      profileName: chosenProf?.full_name || '',
+      labName,
+      testDate,
+    });
+  }, [hitlModal, reports, profiles]);
 
   // ============================================================================
   // AUTH HANDLERS (FIREBASE PHONE AUTH IN LIVE MODE + DEMO MODE FALLBACK)
@@ -850,12 +2117,19 @@ export default function App() {
       } catch (err) {
         resetRecaptcha();
         const code = err?.code || '';
+        const rawMsg = err?.message || '';
         if (code === 'auth/too-many-requests') {
           setAuthError('Too many SMS requests for this number. Please wait a few minutes and try again.');
         } else if (code === 'auth/operation-not-allowed') {
-          setAuthError(
-            'Phone sign-in is not enabled yet in Firebase Console (Authentication -> Sign-in method -> Phone).'
-          );
+          if (/region|sms/i.test(rawMsg)) {
+            setAuthError(
+              'SMS to India (+91) is blocked by Firebase SMS region policy. Go to Firebase Console -> Authentication -> Settings -> SMS region policy -> select Allow -> add India (+91) -> Save.'
+            );
+          } else {
+            setAuthError(
+              `Firebase blocked Phone Auth (${rawMsg || code}). Verify BOTH: (1) Authentication -> Sign-in method -> Phone is Enabled, and (2) Authentication -> Settings -> SMS region policy allows India (+91).`
+            );
+          }
         } else if (code === 'auth/billing-not-enabled') {
           setAuthError(
             'Firebase Phone SMS requires Blaze billing (or add a Test Phone Number in Firebase Console -> Authentication -> Phone).'
@@ -900,9 +2174,23 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id_token: firebaseIdToken }),
         });
-        const data = await res.json().catch(() => ({}));
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = {};
+        }
         if (!res.ok) {
-          throw new Error(data.detail || 'Backend verification of Firebase login failed.');
+          const fallbackMsg =
+            rawText && !rawText.trim().startsWith('<')
+              ? rawText.slice(0, 180)
+              : `Unexpected HTTP ${res.status} response from ${API_BASE}/v1/auth/firebase-login`;
+          throw new Error(
+            `Backend verification of Firebase login failed (HTTP ${res.status}): ${
+              data.detail || fallbackMsg
+            }`
+          );
         }
 
         resetRecaptcha();
@@ -956,16 +2244,42 @@ export default function App() {
     }
   };
 
+  const handleLogout = async () => {
+    try {
+      if (typeof window !== 'undefined' && window.firebase?.auth) {
+        await window.firebase.auth().signOut();
+      }
+    } catch {
+      // Ignore Firebase sign-out cleanup errors
+    }
+    resetRecaptcha();
+    firebaseConfirmRef.current = null;
+    setToken(null);
+    setOtpSent(false);
+    setOtp(mode === 'LIVE' ? '' : '123456');
+    setAuthError('');
+    setOtpNotice('');
+    setDevOtpHint('');
+    setResendCooldown(0);
+    setUploadBanner(null);
+    setAbdmResult(null);
+    setAbdmConsentState(null);
+    setHitlModal(null);
+    setProfileModal(null);
+    setConfirmModal(null);
+  };
+
   // ============================================================================
-  // PROFILE CREATE / EDIT / SOFT-DELETE / RESTORE
+  // PROFILE CRUD & 30-DAY SOFT-DELETE / RESTORE HANDLERS
   // ============================================================================
   const openCreateProfileModal = (isMandatory = false) => {
+    setProfileModalError('');
     setProfileModal({
       mode: 'CREATE',
       isMandatory,
       data: {
         full_name: '',
-        age: 35,
+        age: '',
         gender: 'male',
         abha_address: '',
         parental_consent: false,
@@ -974,14 +2288,15 @@ export default function App() {
   };
 
   const openEditProfileModal = (prof) => {
+    setProfileModalError('');
     setProfileModal({
       mode: 'EDIT',
       isMandatory: false,
+      profileId: prof.profile_id,
       data: {
-        profile_id: prof.profile_id,
-        full_name: prof.full_name,
-        age: prof.age,
-        gender: prof.gender,
+        full_name: prof.full_name || '',
+        age: prof.age != null ? String(prof.age) : '',
+        gender: prof.gender || 'other',
         abha_address: prof.abha_address || '',
         parental_consent: Boolean(prof.parental_consent),
       },
@@ -990,24 +2305,35 @@ export default function App() {
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
-    const d = profileModal.data;
-    if (!d.full_name.trim()) {
-      showToast('Full name is required.', 'error');
+    if (!profileModal || profileSaveLockRef.current || profileSaving) return;
+
+    const { full_name, age, gender, abha_address, parental_consent } = profileModal.data;
+    const cleanName = (full_name || '').trim();
+    const numericAge = Number(age);
+
+    if (!cleanName) {
+      setProfileModalError('Enter a valid patient full name.');
       return;
     }
-    const numericAge = Number(d.age);
-    if (numericAge < 18 && !d.parental_consent) {
-      showToast(
-        'DPDP Rules 2025: Verifiable parental consent is required for age under 18.',
-        'error'
+    if (age === '' || Number.isNaN(numericAge) || numericAge < 0 || numericAge > 120) {
+      setProfileModalError('Enter a valid age between 0 and 120.');
+      return;
+    }
+    if (numericAge < 18 && !parental_consent) {
+      setProfileModalError(
+        'DPDP Rules 2025: Verifiable parental/guardian consent is required for profiles under 18.'
       );
       return;
     }
 
-    if (profileModal.mode === 'CREATE') {
-      let newId = `PRF-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
-      if (mode === 'LIVE') {
-        try {
+    profileSaveLockRef.current = true;
+    setProfileSaving(true);
+    setProfileModalError('');
+
+    try {
+      if (profileModal.mode === 'CREATE') {
+        let createdId = `PRF-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+        if (mode === 'LIVE') {
           const res = await fetch(`${API_BASE}/v1/profiles`, {
             method: 'POST',
             headers: {
@@ -1015,245 +2341,241 @@ export default function App() {
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({
-              full_name: d.full_name.trim(),
+              full_name: cleanName,
               age: numericAge,
-              gender: d.gender,
-              abha_address: d.abha_address.trim() || null,
-              parental_consent_verified: d.parental_consent,
+              gender: gender || 'other',
+              abha_address: (abha_address || '').trim() || null,
+              parental_consent_verified: Boolean(parental_consent),
             }),
           });
-          const body = await res.json();
-          if (!res.ok) throw new Error(body.detail || 'Could not create profile');
-          newId = body.profile_id;
-        } catch (err) {
-          showToast(err.message, 'error');
-          return;
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.detail || `Failed to create profile (HTTP ${res.status}).`);
+          }
+          createdId = data.profile_id || createdId;
         }
-      }
-      const created = {
-        profile_id: newId,
-        full_name: d.full_name.trim(),
-        age: numericAge,
-        gender: d.gender,
-        abha_address: d.abha_address.trim(),
-        is_default: activeProfiles.length === 0,
-        is_minor: numericAge < 18,
-        parental_consent: d.parental_consent,
-        deleted_at: null,
-        purge_after: null,
-      };
-      setProfiles((prev) => [...prev, created]);
-      setSelectedProfileId(created.profile_id);
-      setProfileModal(null);
-      showToast(`Profile ${created.profile_id} created.`, 'success');
-    } else {
-      if (mode === 'LIVE') {
-        try {
-          const res = await fetch(`${API_BASE}/v1/profiles/${d.profile_id}`, {
+
+        const newProf = {
+          profile_id: createdId,
+          full_name: cleanName,
+          age: numericAge,
+          gender: gender || 'other',
+          abha_address: (abha_address || '').trim(),
+          is_default: activeProfiles.length === 0,
+          is_minor: numericAge < 18,
+          parental_consent: Boolean(parental_consent),
+          deleted_at: null,
+          purge_after: null,
+        };
+        setProfiles((prev) =>
+          prev.some((p) => p.profile_id === createdId) ? prev : [...prev, newProf]
+        );
+        setSelectedProfileId(createdId);
+        setProfileModal(null);
+        showToast(`Created profile ${createdId} (${cleanName}).`, 'success');
+      } else {
+        const targetId = profileModal.profileId;
+        if (mode === 'LIVE') {
+          const res = await fetch(`${API_BASE}/v1/profiles/${targetId}`, {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({
-              full_name: d.full_name.trim(),
+              full_name: cleanName,
               age: numericAge,
-              gender: d.gender,
-              abha_address: d.abha_address.trim() || null,
-              parental_consent_verified: d.parental_consent,
+              gender: gender || 'other',
+              abha_address: (abha_address || '').trim() || null,
+              parental_consent_verified: Boolean(parental_consent),
             }),
           });
-          if (!res.ok) {
-            const body = await res.json().catch(() => ({}));
-            throw new Error(body.detail || 'Failed to update profile');
+          if (!res.ok && res.status !== 404 && res.status !== 405) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.detail || `Failed to update profile (HTTP ${res.status}).`);
           }
-        } catch (err) {
-          showToast(err.message, 'error');
-          return;
         }
+
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.profile_id === targetId
+              ? {
+                  ...p,
+                  full_name: cleanName,
+                  age: numericAge,
+                  gender: gender || 'other',
+                  abha_address: (abha_address || '').trim(),
+                  is_minor: numericAge < 18,
+                  parental_consent: Boolean(parental_consent),
+                }
+              : p
+          )
+        );
+        setProfileModal(null);
+        showToast(`Updated profile details for ${cleanName}.`, 'success');
       }
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.profile_id === d.profile_id
-            ? {
-                ...p,
-                full_name: d.full_name.trim(),
-                age: numericAge,
-                gender: d.gender,
-                abha_address: d.abha_address.trim(),
-                is_minor: numericAge < 18,
-                parental_consent: d.parental_consent,
-              }
-            : p
-        )
-      );
-      setProfileModal(null);
-      showToast(`Profile ${d.profile_id} updated.`, 'success');
+    } catch (err) {
+      const msg = err?.message || 'Could not save profile.';
+      setProfileModalError(msg);
+      showToast(msg, 'error');
+    } finally {
+      profileSaveLockRef.current = false;
+      setProfileSaving(false);
     }
   };
 
   const executeConfirmedDelete = async () => {
     if (!confirmModal) return;
-    const now = new Date();
-    let deletedAtIso = now.toISOString();
-    let purgeAfterIso = addDaysIso(now, SOFT_DELETE_DAYS);
+    const { type, target } = confirmModal;
+    const nowIso = new Date().toISOString();
+    const purgeIso = addDaysIso(new Date(), SOFT_DELETE_DAYS);
 
-    if (confirmModal.type === 'PROFILE') {
-      const targetId = confirmModal.target.profile_id;
-      if (mode === 'LIVE') {
-        try {
-          const res = await fetch(`${API_BASE}/v1/profiles/${targetId}`, {
+    try {
+      if (type === 'PROFILE') {
+        if (mode === 'LIVE') {
+          const res = await fetch(`${API_BASE}/v1/profiles/${target.profile_id}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
           });
-          const body = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(body.detail || 'Failed to soft-delete profile');
-          if (body.deleted_at) deletedAtIso = body.deleted_at;
-          if (body.purge_after) purgeAfterIso = body.purge_after;
-        } catch (err) {
-          showToast(err.message, 'error');
-          setConfirmModal(null);
-          return;
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.detail || `Failed to delete profile (HTTP ${res.status}).`);
+          }
         }
-      }
-
-      setProfiles((prev) =>
-        prev.map((p) =>
-          p.profile_id === targetId
-            ? { ...p, deleted_at: deletedAtIso, purge_after: purgeAfterIso }
-            : p
-        )
-      );
-      setReports((prev) =>
-        prev.map((r) =>
-          r.profile_id === targetId && !r.deleted_at
-            ? {
-                ...r,
-                deleted_at: deletedAtIso,
-                purge_after: purgeAfterIso,
-                deleted_with_profile: true,
-              }
-            : r
-        )
-      );
-      showToast(
-        `Profile ${targetId} soft-deleted. You can restore it within ${SOFT_DELETE_DAYS} days (before ${formatShortDate(
-          purgeAfterIso
-        )}).`,
-        'warning'
-      );
-    } else if (confirmModal.type === 'REPORT') {
-      const targetId = confirmModal.target.report_id;
-      if (mode === 'LIVE') {
-        try {
-          const res = await fetch(`${API_BASE}/v1/reports/${targetId}`, {
+        setProfiles((prev) =>
+          prev.map((p) =>
+            p.profile_id === target.profile_id
+              ? { ...p, deleted_at: nowIso, purge_after: purgeIso }
+              : p
+          )
+        );
+        setReports((prev) =>
+          prev.map((r) =>
+            r.profile_id === target.profile_id && !r.deleted_at
+              ? { ...r, deleted_at: nowIso, purge_after: purgeIso, deleted_with_profile: true }
+              : r
+          )
+        );
+        showToast(
+          `Soft-deleted profile ${target.full_name}. Restorable for ${SOFT_DELETE_DAYS} days.`,
+          'warning'
+        );
+      } else {
+        if (mode === 'LIVE') {
+          const res = await fetch(`${API_BASE}/v1/reports/${target.report_id}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
           });
-          const body = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error(body.detail || 'Failed to soft-delete report');
-          if (body.deleted_at) deletedAtIso = body.deleted_at;
-          if (body.purge_after) purgeAfterIso = body.purge_after;
-        } catch (err) {
-          showToast(err.message, 'error');
-          setConfirmModal(null);
-          return;
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.detail || `Failed to delete report (HTTP ${res.status}).`);
+          }
         }
+        setReports((prev) =>
+          prev.map((r) =>
+            r.report_id === target.report_id
+              ? { ...r, deleted_at: nowIso, purge_after: purgeIso, deleted_with_profile: false }
+              : r
+          )
+        );
+        if (mode === 'LIVE' && selectedProfile?.profile_id) {
+          await fetchLiveReportsForProfile(selectedProfile.profile_id);
+        }
+        showToast(
+          `Soft-deleted report ${target.source_name} (${formatShortDate(
+            target.report_date
+          )}). Restorable for ${SOFT_DELETE_DAYS} days.`,
+          'warning'
+        );
       }
-
-      setReports((prev) =>
-        prev.map((r) =>
-          r.report_id === targetId
-            ? {
-                ...r,
-                deleted_at: deletedAtIso,
-                purge_after: purgeAfterIso,
-                deleted_with_profile: false,
-              }
-            : r
-        )
-      );
-      showToast(
-        `Report ${targetId} soft-deleted & excluded from trends. Restore within ${SOFT_DELETE_DAYS} days.`,
-        'warning'
-      );
+      setConfirmModal(null);
+    } catch (err) {
+      showToast(err?.message || 'Delete operation failed.', 'error');
     }
-    setConfirmModal(null);
   };
 
   const handleRestoreProfile = async (profileId) => {
-    if (mode === 'LIVE') {
-      try {
+    try {
+      if (mode === 'LIVE') {
         const res = await fetch(`${API_BASE}/v1/profiles/${profileId}/restore`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
         });
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || 'Restore failed (30-day window may have expired)');
+          throw new Error(data.detail || `Failed to restore profile (HTTP ${res.status}).`);
         }
-      } catch (err) {
-        showToast(err.message, 'error');
-        return;
       }
+      setProfiles((prev) =>
+        prev.map((p) =>
+          p.profile_id === profileId ? { ...p, deleted_at: null, purge_after: null } : p
+        )
+      );
+      setReports((prev) =>
+        prev.map((r) =>
+          r.profile_id === profileId && r.deleted_with_profile
+            ? { ...r, deleted_at: null, purge_after: null, deleted_with_profile: false }
+            : r
+        )
+      );
+      if (mode === 'LIVE') {
+        await fetchLiveReportsForProfile(profileId);
+      }
+      showToast('Profile and linked reports restored.', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Could not restore profile.', 'error');
     }
-
-    setProfiles((prev) =>
-      prev.map((p) =>
-        p.profile_id === profileId ? { ...p, deleted_at: null, purge_after: null } : p
-      )
-    );
-    setReports((prev) =>
-      prev.map((r) =>
-        r.profile_id === profileId && r.deleted_with_profile
-          ? { ...r, deleted_at: null, purge_after: null, deleted_with_profile: false }
-          : r
-      )
-    );
-    setSelectedProfileId(profileId);
-    if (mode === 'LIVE') {
-      fetchLiveReportsForProfile(profileId);
-    }
-    showToast(`Profile ${profileId} and its linked reports restored!`, 'success');
   };
 
-  const handleRestoreReport = async (report) => {
-    const parentProf = profiles.find((p) => p.profile_id === report.profile_id);
-    if (parentProf?.deleted_at) {
-      showToast('Restore the parent profile first before restoring this report.', 'error');
+  const handleRestoreReport = async (rep) => {
+    const dupActive = findDuplicateActiveReport(reports, profiles, {
+      profileId: rep.profile_id,
+      profileName: selectedProfile?.full_name || '',
+      labName: rep.source_name,
+      testDate: rep.report_date,
+    });
+    if (dupActive) {
+      showToast(
+        `Cannot restore: an active report already exists for ${rep.source_name} on ${formatShortDate(
+          rep.report_date
+        )}.`,
+        'error'
+      );
       return;
     }
 
-    if (mode === 'LIVE') {
-      try {
-        const res = await fetch(`${API_BASE}/v1/reports/${report.report_id}/restore`, {
+    try {
+      if (mode === 'LIVE') {
+        const res = await fetch(`${API_BASE}/v1/reports/${rep.report_id}/restore`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
         });
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || 'Could not restore report');
+          throw new Error(data.detail || `Failed to restore report (HTTP ${res.status}).`);
         }
-      } catch (err) {
-        showToast(err.message, 'error');
-        return;
       }
+      setReports((prev) =>
+        prev.map((r) =>
+          r.report_id === rep.report_id
+            ? { ...r, deleted_at: null, purge_after: null, deleted_with_profile: false }
+            : r
+        )
+      );
+      if (mode === 'LIVE' && selectedProfile?.profile_id) {
+        await fetchLiveReportsForProfile(selectedProfile.profile_id);
+      }
+      showToast(`Restored report ${rep.source_name} (${formatShortDate(rep.report_date)}).`, 'success');
+    } catch (err) {
+      showToast(err?.message || 'Could not restore report.', 'error');
     }
-
-    setReports((prev) =>
-      prev.map((r) =>
-        r.report_id === report.report_id
-          ? { ...r, deleted_at: null, purge_after: null, deleted_with_profile: false }
-          : r
-      )
-    );
-    showToast(`Report ${report.report_id} restored and synced into Longitudinal Trends.`, 'success');
   };
 
   // ============================================================================
-  // INGESTION WITH SOURCE + DATE DEDUPLICATION & 75% FUZZY HITL GATE
+  // INGESTION WITH PROFILE + LAB + TEST DATE DUPLICATE PREVENTION & 75% HITL GATE
   // ============================================================================
   const ingestReportWithDedup = (targetProfileId, incomingReport) => {
+    const targetProf = profiles.find((p) => p.profile_id === targetProfileId);
     const incomingKey = buildSourceDateDedupKey(
       targetProfileId,
       incomingReport.source_type,
@@ -1261,57 +2583,31 @@ export default function App() {
       incomingReport.report_date
     );
 
-    const existingActive = reports.find(
-      (r) =>
-        !r.deleted_at &&
-        buildSourceDateDedupKey(r.profile_id, r.source_type, r.source_name, r.report_date) ===
-          incomingKey
-    );
+    const existingActive = findDuplicateActiveReport(reports, profiles, {
+      profileId: targetProfileId,
+      profileName: targetProf?.full_name || '',
+      labName: incomingReport.source_name,
+      testDate: incomingReport.report_date,
+    });
 
     if (existingActive) {
-      const mergedObsMap = new Map();
-      for (const obs of existingActive.observations) {
-        mergedObsMap.set((obs.loinc_code || obs.parameter).toLowerCase(), obs);
-      }
-      let addedCount = 0;
-      let skippedCount = 0;
-      for (const obs of incomingReport.observations) {
-        const k = (obs.loinc_code || obs.parameter).toLowerCase();
-        if (mergedObsMap.has(k)) {
-          skippedCount += 1;
-          mergedObsMap.set(k, obs);
-        } else {
-          addedCount += 1;
-          mergedObsMap.set(k, obs);
-        }
-      }
-
-      setReports((prev) =>
-        prev.map((r) =>
-          r.report_id === existingActive.report_id
-            ? {
-                ...r,
-                observations: Array.from(mergedObsMap.values()),
-                deduplicated_merges: (r.deduplicated_merges || 0) + 1,
-                created_at: new Date().toISOString(),
-              }
-            : r
-        )
-      );
-
       return {
         deduplicated: true,
+        blockedDuplicate: true,
         reportId: existingActive.report_id,
-        addedCount,
-        skippedCount,
+        uploadedAt: existingActive.uploaded_at || existingActive.created_at,
+        addedCount: 0,
+        skippedCount: (incomingReport.observations || []).length,
         dedupKey: incomingKey,
       };
     }
 
+    const nowIso = new Date().toISOString();
     const finalReport = {
       ...incomingReport,
       profile_id: targetProfileId,
-      created_at: new Date().toISOString(),
+      uploaded_at: nowIso,
+      created_at: nowIso,
       deleted_at: null,
       purge_after: null,
       deleted_with_profile: false,
@@ -1319,7 +2615,9 @@ export default function App() {
     setReports((prev) => [finalReport, ...prev]);
     return {
       deduplicated: false,
+      blockedDuplicate: false,
       reportId: finalReport.report_id,
+      uploadedAt: nowIso,
       addedCount: finalReport.observations.length,
       skippedCount: 0,
       dedupKey: incomingKey,
@@ -1333,6 +2631,41 @@ export default function App() {
       return;
     }
 
+    // Pre-upload duplicate guard when Profile + Lab Name + Test Date are already known
+    if (
+      selectedProfile &&
+      !selectedProfile.deleted_at &&
+      uploadSourceName.trim() &&
+      uploadReportDate
+    ) {
+      const preDup = findDuplicateActiveReport(reports, profiles, {
+        profileId: selectedProfile.profile_id,
+        profileName: selectedProfile.full_name,
+        labName: uploadSourceName.trim(),
+        testDate: uploadReportDate,
+      });
+      if (preDup) {
+        setUploadBanner({
+          blockedDuplicate: true,
+          deduplicated: true,
+          reportId: preDup.report_id,
+          profileName: selectedProfile.full_name,
+          sourceName: preDup.source_name,
+          reportDate: preDup.report_date,
+          uploadedAt: preDup.uploaded_at || preDup.created_at,
+          addedCount: 0,
+          skippedCount: (preDup.observations || []).length,
+        });
+        showToast(
+          `Duplicate report prevented: "${preDup.source_name}" (Test Date ${formatShortDate(
+            preDup.report_date
+          )}) already exists for ${selectedProfile.full_name}.`,
+          'warning'
+        );
+        return;
+      }
+    }
+
     if (mode === 'LIVE') {
       if (!uploadFile) {
         showToast('Select a PDF, JPG, or PNG report file to upload.', 'error');
@@ -1344,6 +2677,10 @@ export default function App() {
         const formData = new FormData();
         formData.append('file', uploadFile);
         formData.append('source_type', uploadSourceType);
+        if (selectedProfile?.profile_id && !selectedProfile.deleted_at) {
+          formData.append('target_profile_id', selectedProfile.profile_id);
+        }
+        // Only send overrides if explicitly provided; otherwise let OCR extract real Lab & Test Date
         if (uploadSourceName.trim()) {
           formData.append('lab_name_override', uploadSourceName.trim());
         }
@@ -1360,36 +2697,157 @@ export default function App() {
         if (!res.ok) throw new Error(data.detail || 'Upload failed on backend');
 
         if (data.status === 'AWAITING_PROFILE_CONFIRM') {
-          const candidates = (data.suggested_profiles || []).map((sp) => ({
+          const extractedName = data.extracted_name_on_report || '';
+          const extractedAge =
+            data.extracted_age_on_report ?? data.suggested_new_profile?.age ?? '';
+          const rawGender = (
+            data.extracted_gender_on_report ||
+            data.suggested_new_profile?.gender ||
+            'other'
+          ).toLowerCase();
+          const extractedGender = ['male', 'female', 'other'].includes(rawGender)
+            ? rawGender
+            : 'other';
+          const extractedLabName = (
+            data.extracted_lab_name ||
+            data.lab_name ||
+            data.source_name ||
+            uploadSourceName ||
+            ''
+          ).trim();
+          const extractedReportDate = (
+            data.extracted_report_date ||
+            data.report_date ||
+            uploadReportDate ||
+            ''
+          ).slice(0, 10);
+
+          // Score all active profiles client-side as a fallback if backend didn't send all_profiles
+          const targetId = data.target_profile_id || selectedProfile?.profile_id || activeProfiles[0]?.profile_id;
+          const targetProf = activeProfiles.find((p) => p.profile_id === targetId) || activeProfiles[0];
+
+          const backendCandidates = (data.all_profiles || data.suggested_profiles || []).map((sp) => ({
             profile_id: sp.profile_id,
             full_name: sp.display_name || sp.full_name || sp.profile_id,
-            score: sp.similarity_score ?? data.best_similarity_score ?? 0,
+            score: Number(sp.similarity_score ?? data.best_similarity_score ?? 0),
           }));
+
+          const scoredAll = activeProfiles
+            .map((p) => {
+              const fromBackend = backendCandidates.find((b) => b.profile_id === p.profile_id);
+              return {
+                profile_id: p.profile_id,
+                full_name: p.full_name,
+                score:
+                  fromBackend != null
+                    ? fromBackend.score
+                    : computeTokenSimilarity(extractedName, p.full_name),
+              };
+            })
+            .sort((a, b) => b.score - a.score);
+
+          const targetEntry = scoredAll.find((c) => c.profile_id === targetId);
+          const targetScore =
+            data.target_profile_score != null
+              ? Number(data.target_profile_score)
+              : targetEntry?.score ?? 0;
+
+          const otherMatchesGt80 = scoredAll.filter(
+            (c) => c.profile_id !== targetId && c.score > 80
+          );
+
+          // Determine recommended action following exact <75% -> other >80% -> create new profile rule
+          let recommendedAction = data.recommended_action;
+          if (!recommendedAction) {
+            if (targetScore >= 75) {
+              recommendedAction = 'CONFIRM_TARGET_PROFILE';
+            } else if (otherMatchesGt80.length > 0) {
+              recommendedAction = 'USE_OTHER_PROFILE';
+            } else {
+              recommendedAction = 'CREATE_NEW_PROFILE';
+            }
+          }
+
+          const defaultChosenId =
+            recommendedAction === 'USE_OTHER_PROFILE' && otherMatchesGt80.length > 0
+              ? otherMatchesGt80[0].profile_id
+              : targetId || scoredAll[0]?.profile_id;
+
           setHitlModal({
             isLive: true,
             threadId: data.thread_id,
-            extractedName: data.extracted_name_on_report || 'Unknown',
-            bestScore: data.best_similarity_score ?? 0,
-            reason: data.reason || 'CONFIRM_PROFILE_MAPPING',
-            candidates: candidates.length ? candidates : activeProfiles.map((p) => ({ ...p, score: 0 })),
-            chosenProfileId: candidates[0]?.profile_id || activeProfiles[0].profile_id,
+            extractedName: extractedName || 'Unknown',
+            extractedAge: extractedAge === null || extractedAge === undefined ? '' : String(extractedAge),
+            extractedGender,
+            extractedLabName,
+            extractedReportDate,
+            targetProfileId: targetId,
+            targetProfileName: data.target_profile_name || targetProf?.full_name || targetId,
+            targetScore,
+            bestScore: Number(data.best_similarity_score ?? scoredAll[0]?.score ?? 0),
+            reason: data.reason || recommendedAction,
+            recommendedAction,
+            otherMatchesGt80,
+            candidates: scoredAll,
+            chosenProfileId: defaultChosenId,
+            createdProfileId: null,
+            errorMessage: '',
+            actionMode: recommendedAction === 'CREATE_NEW_PROFILE' ? 'CREATE_NEW' : 'SELECT_EXISTING',
+            newProfileData: {
+              full_name: data.suggested_new_profile?.full_name || extractedName || '',
+              age:
+                extractedAge !== '' && extractedAge !== null && extractedAge !== undefined
+                  ? String(extractedAge)
+                  : '',
+              gender: extractedGender,
+              abha_address: '',
+              parental_consent: false,
+            },
           });
         } else {
           const pid = data.profile_id || selectedProfile?.profile_id;
           const prof = profiles.find((p) => p.profile_id === pid);
+          const immediateAnalytics = normalizeBackendAnalytics(data);
+          if (pid && immediateAnalytics && immediateAnalytics.parameters.length > 0) {
+            setLiveAnalyticsByProfile((prev) => ({
+              ...prev,
+              [pid]: {
+                parameters: immediateAnalytics.parameters,
+                persistentAlerts: immediateAnalytics.persistentAlerts,
+              },
+            }));
+          }
           if (pid) {
             setSelectedProfileId(pid);
             await fetchLiveReportsForProfile(pid);
           }
+          const wasDup = Boolean(data.deduplicated || data.status === 'DUPLICATE_SKIPPED');
           setUploadBanner({
-            deduplicated: Boolean(data.deduplicated),
+            blockedDuplicate: data.status === 'DUPLICATE_SKIPPED',
+            deduplicated: wasDup,
             reportId: data.report_id,
             profileName: prof?.full_name || pid,
-            sourceName: data.source_name || uploadSourceName,
-            reportDate: data.report_date || uploadReportDate,
+            sourceName: data.source_name || data.lab_name || uploadSourceName || 'Uploaded Report',
+            reportDate: data.report_date || uploadReportDate || '',
+            uploadedAt: data.uploaded_at || data.created_at || new Date().toISOString(),
             addedCount: data.inserted_observations ?? (data.observations?.length || 0),
             skippedCount: data.updated_observations ?? 0,
           });
+          setUploadFile(null);
+          setUploadFileName('');
+          if (fileInputRef.current) fileInputRef.current.value = '';
+          if (!wasDup) {
+            setActiveTab('ANALYTICS');
+            if (typeof window !== 'undefined') {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }
+          showToast(
+            wasDup
+              ? `Duplicate report detected for ${prof?.full_name || pid} — no duplicate data added.`
+              : `Report saved to ${prof?.full_name || pid}. Longitudinal trends updated.`,
+            wasDup ? 'warning' : 'success'
+          );
         }
       } catch (err) {
         showToast(err.message, 'error');
@@ -1399,7 +2857,7 @@ export default function App() {
       return;
     }
 
-    // Demo mode simulation
+    // Demo mode simulation (enforces <75% target -> check other profiles >80% -> else create new profile)
     setUploadBusy(true);
     setUploadBanner(null);
 
@@ -1409,56 +2867,245 @@ export default function App() {
       { loinc_code: '1742-6', parameter: 'ALT (SGPT)', value: 48, unit: 'U/L', ref_low: 7, ref_high: 45 },
     ];
 
+    const demoTestDate = uploadReportDate || getTodayYmd();
+    const demoLabName = uploadSourceName.trim() || 'Uploaded Lab';
+
     const draftReport = {
       report_id: `RPT-${Math.random().toString(16).slice(2, 8).toUpperCase()}`,
       source_type: uploadSourceType,
-      source_name: uploadSourceName.trim() || 'Uploaded Lab',
-      report_date: uploadReportDate,
-      file_name: uploadFileName || `${uploadSourceName.replace(/\s+/g, '_')}_${uploadReportDate}.pdf`,
+      source_name: demoLabName,
+      report_date: demoTestDate,
+      file_name: uploadFileName || `${demoLabName.replace(/\s+/g, '_')}_${demoTestDate}.pdf`,
       observations: extractedObs,
     };
 
-    const scored = activeProfiles
+    const targetProf =
+      (selectedProfile && !selectedProfile.deleted_at ? selectedProfile : activeProfiles[0]) ||
+      activeProfiles[0];
+
+    const scoredAll = activeProfiles
       .map((p) => ({
         ...p,
         score: computeTokenSimilarity(uploadPatientName, p.full_name),
       }))
       .sort((a, b) => b.score - a.score);
 
-    const best = scored[0];
+    const targetScored = scoredAll.find((p) => p.profile_id === targetProf.profile_id);
+    const targetScore = targetScored ? targetScored.score : 0;
+    const otherMatchesGt80 = scoredAll.filter(
+      (p) => p.profile_id !== targetProf.profile_id && p.score > 80
+    );
+
     setTimeout(() => {
       setUploadBusy(false);
-      if (best && best.score === 100) {
-        const res = ingestReportWithDedup(best.profile_id, draftReport);
-        setSelectedProfileId(best.profile_id);
+      if (targetScore === 100) {
+        const res = ingestReportWithDedup(targetProf.profile_id, draftReport);
+        setSelectedProfileId(targetProf.profile_id);
         setUploadBanner({
           ...res,
-          profileName: best.full_name,
+          profileName: targetProf.full_name,
           sourceName: draftReport.source_name,
           reportDate: draftReport.report_date,
         });
+        setUploadFile(null);
+        setUploadFileName('');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        if (!res.blockedDuplicate) {
+          setActiveTab('ANALYTICS');
+          if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }
+        showToast(
+          res.blockedDuplicate
+            ? `Duplicate report blocked for ${targetProf.full_name} (${draftReport.source_name} • ${formatShortDate(
+                draftReport.report_date
+              )}).`
+            : `Report uploaded & saved to ${targetProf.full_name}. Main dashboard is now active.`,
+          res.blockedDuplicate ? 'warning' : 'success'
+        );
       } else {
+        let recommendedAction = 'CONFIRM_TARGET_PROFILE';
+        let reason = 'FUZZY_MATCH_CONFIRM (75%–99% on uploading profile)';
+        let defaultChosenId = targetProf.profile_id;
+
+        if (targetScore < 75) {
+          if (otherMatchesGt80.length > 0) {
+            recommendedAction = 'USE_OTHER_PROFILE';
+            reason = 'SUGGEST_OTHER_PROFILE (<75% on uploading profile; >80% match on another profile)';
+            defaultChosenId = otherMatchesGt80[0].profile_id;
+          } else {
+            recommendedAction = 'CREATE_NEW_PROFILE';
+            reason = 'SUGGEST_CREATE_PROFILE (<75% on uploading profile; no other profile >80%)';
+            defaultChosenId = scoredAll[0]?.profile_id || targetProf.profile_id;
+          }
+        }
+
         setHitlModal({
           isLive: false,
           extractedName: uploadPatientName,
-          bestScore: best ? best.score : 0,
-          reason:
-            best && best.score >= 75
-              ? 'FUZZY_MATCH_CONFIRM (>=75%)'
-              : 'LOW_MATCH_SELECT_PROFILE (<75%)',
-          candidates: scored,
-          chosenProfileId: best?.profile_id || activeProfiles[0].profile_id,
+          extractedAge: uploadPatientAge,
+          extractedGender: uploadPatientGender,
+          extractedLabName: demoLabName,
+          extractedReportDate: demoTestDate,
+          targetProfileId: targetProf.profile_id,
+          targetProfileName: targetProf.full_name,
+          targetScore,
+          bestScore: scoredAll[0]?.score ?? 0,
+          reason,
+          recommendedAction,
+          otherMatchesGt80,
+          candidates: scoredAll,
+          chosenProfileId: defaultChosenId,
+          createdProfileId: null,
+          errorMessage: '',
+          actionMode: recommendedAction === 'CREATE_NEW_PROFILE' ? 'CREATE_NEW' : 'SELECT_EXISTING',
+          newProfileData: {
+            full_name: uploadPatientName.trim(),
+            age: uploadPatientAge,
+            gender: uploadPatientGender,
+            abha_address: '',
+            parental_consent: false,
+          },
           draftReport,
         });
       }
-    }, 350);
+    }, 2400);
   };
 
   const confirmHitlMapping = async () => {
-    if (!hitlModal) return;
+    if (!hitlModal || hitlLockRef.current || hitlSubmitting) return;
 
-    if (hitlModal.isLive) {
-      try {
+    // Duplicate check BEFORE creating profile or persisting report:
+    // Prevents saving the same report twice for the same Profile + Lab Name + Test Date.
+    if (hitlDuplicateReport) {
+      const dupMsg = `Duplicate report blocked: "${hitlDuplicateReport.source_name}" (Test Date ${formatShortDate(
+        hitlDuplicateReport.report_date
+      )}) already exists as ${hitlDuplicateReport.report_id}. Data was not duplicated.`;
+      setHitlModal((h) => (h ? { ...h, errorMessage: dupMsg } : h));
+      showToast(dupMsg, 'warning');
+      return;
+    }
+
+    let finalProfileId = hitlModal.chosenProfileId;
+    let finalProfileName =
+      activeProfiles.find((p) => p.profile_id === finalProfileId)?.full_name || finalProfileId;
+
+    hitlLockRef.current = true;
+    setHitlSubmitting(true);
+    setHitlModal((h) => (h ? { ...h, errorMessage: '' } : h));
+
+    try {
+      // Branch 1: Create a new profile from extracted report details before mapping the report
+      // Guard: if this modal already created a profile on an earlier attempt, reuse it instead of duplicating.
+      if (hitlModal.actionMode === 'CREATE_NEW') {
+        if (hitlModal.createdProfileId) {
+          finalProfileId = hitlModal.createdProfileId;
+          finalProfileName =
+            profiles.find((p) => p.profile_id === finalProfileId)?.full_name ||
+            hitlModal.newProfileData?.full_name ||
+            finalProfileId;
+        } else {
+          const np = hitlModal.newProfileData || {};
+          if (!np.full_name || !np.full_name.trim()) {
+            setHitlModal((h) =>
+              h ? { ...h, errorMessage: 'Enter the patient full name to create a new profile.' } : h
+            );
+            return;
+          }
+          const numericAge = Number(np.age);
+          if (np.age === '' || Number.isNaN(numericAge) || numericAge < 0 || numericAge > 120) {
+            setHitlModal((h) =>
+              h
+                ? { ...h, errorMessage: 'Enter a valid patient age (0–120) extracted from the report.' }
+                : h
+            );
+            return;
+          }
+          if (numericAge < 18 && !np.parental_consent) {
+            setHitlModal((h) =>
+              h
+                ? {
+                    ...h,
+                    errorMessage:
+                      'DPDP Rules 2025: Verifiable parental consent is required for profiles under 18.',
+                  }
+                : h
+            );
+            return;
+          }
+
+          let createdId = `PRF-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+          if (hitlModal.isLive) {
+            const createRes = await fetch(`${API_BASE}/v1/profiles`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                full_name: np.full_name.trim(),
+                age: numericAge,
+                gender: np.gender || 'other',
+                abha_address: (np.abha_address || '').trim() || null,
+                parental_consent_verified: Boolean(np.parental_consent),
+              }),
+            });
+            const createRaw = await createRes.text();
+            let createBody = {};
+            try {
+              createBody = createRaw ? JSON.parse(createRaw) : {};
+            } catch {
+              createBody = {};
+            }
+            if (!createRes.ok) {
+              throw new Error(
+                createBody.detail || `Could not create new profile (HTTP ${createRes.status}).`
+              );
+            }
+            createdId = createBody.profile_id || createdId;
+          }
+
+          const newProfileObj = {
+            profile_id: createdId,
+            full_name: np.full_name.trim(),
+            age: numericAge,
+            gender: np.gender || 'other',
+            abha_address: (np.abha_address || '').trim(),
+            is_default: activeProfiles.length === 0,
+            is_minor: numericAge < 18,
+            parental_consent: Boolean(np.parental_consent),
+            deleted_at: null,
+            purge_after: null,
+          };
+          setProfiles((prev) =>
+            prev.some((p) => p.profile_id === createdId) ? prev : [...prev, newProfileObj]
+          );
+          finalProfileId = createdId;
+          finalProfileName = newProfileObj.full_name;
+
+          // Immediately lock the created profile into modal state and switch to SELECT_EXISTING
+          // so even if /confirm-profile fails, retrying CANNOT create duplicate profiles.
+          setHitlModal((h) =>
+            h
+              ? {
+                  ...h,
+                  createdProfileId: createdId,
+                  chosenProfileId: createdId,
+                  actionMode: 'SELECT_EXISTING',
+                  candidates: [
+                    { profile_id: createdId, full_name: newProfileObj.full_name, score: 100 },
+                    ...h.candidates.filter((c) => c.profile_id !== createdId),
+                  ],
+                }
+              : h
+          );
+          showToast(`Created new profile ${createdId} (${newProfileObj.full_name}).`, 'success');
+        }
+      }
+
+      // Branch 2: Persist / confirm the uploaded report onto finalProfileId
+      if (hitlModal.isLive) {
         const res = await fetch(`${API_BASE}/v1/reports/confirm-profile`, {
           method: 'POST',
           headers: {
@@ -1467,154 +3114,192 @@ export default function App() {
           },
           body: JSON.stringify({
             thread_id: hitlModal.threadId,
-            confirmed_profile_id: hitlModal.chosenProfileId,
+            confirmed_profile_id: finalProfileId,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Could not confirm profile mapping');
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok) {
+          const fallback =
+            rawText && !rawText.trim().startsWith('<')
+              ? rawText.slice(0, 180)
+              : `HTTP ${res.status} from /api/v1/reports/confirm-profile`;
+          throw new Error(data.detail || `Could not confirm profile mapping: ${fallback}`);
+        }
 
-        const chosen = activeProfiles.find((p) => p.profile_id === hitlModal.chosenProfileId);
-        setSelectedProfileId(hitlModal.chosenProfileId);
-        await fetchLiveReportsForProfile(hitlModal.chosenProfileId);
+        // Immediately seed longitudinal analytics from confirm response if present
+        const immediateAnalytics = normalizeBackendAnalytics(data);
+        if (immediateAnalytics && immediateAnalytics.parameters.length > 0) {
+          setLiveAnalyticsByProfile((prev) => ({
+            ...prev,
+            [finalProfileId]: {
+              parameters: immediateAnalytics.parameters,
+              persistentAlerts: immediateAnalytics.persistentAlerts,
+            },
+          }));
+        }
+
+        // Close modal BEFORE fetching so UI responds instantaneously
+        setHitlModal(null);
+        setSelectedProfileId(finalProfileId);
+        const wasDup = Boolean(data.deduplicated || data.status === 'DUPLICATE_SKIPPED');
         setUploadBanner({
-          deduplicated: Boolean(data.deduplicated),
+          blockedDuplicate: data.status === 'DUPLICATE_SKIPPED',
+          deduplicated: wasDup,
           reportId: data.report_id,
-          profileName: chosen?.full_name || hitlModal.chosenProfileId,
-          sourceName: data.source_name || uploadSourceName,
-          reportDate: data.report_date || uploadReportDate,
+          profileName: finalProfileName,
+          sourceName:
+            data.source_name || data.lab_name || hitlModal.extractedLabName || uploadSourceName || 'Lab Report',
+          reportDate:
+            data.report_date || hitlModal.extractedReportDate || uploadReportDate || '',
+          uploadedAt: data.uploaded_at || data.created_at || new Date().toISOString(),
           addedCount: data.inserted_observations ?? (data.observations?.length || 0),
           skippedCount: data.updated_observations ?? 0,
         });
-        setHitlModal(null);
-      } catch (err) {
-        showToast(err.message, 'error');
+        setUploadFile(null);
+        setUploadFileName('');
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        setActiveTab('ANALYTICS');
+        if (typeof window !== 'undefined') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        await fetchLiveReportsForProfile(finalProfileId);
+        showToast(
+          wasDup
+            ? `Duplicate report detected for ${finalProfileName} — existing records preserved without duplication.`
+            : `Report saved to ${finalProfileName}. Showing updated Longitudinal Trends.`,
+          wasDup ? 'warning' : 'success'
+        );
+        return;
       }
-      return;
-    }
 
-    const chosen = activeProfiles.find((p) => p.profile_id === hitlModal.chosenProfileId);
-    const res = ingestReportWithDedup(hitlModal.chosenProfileId, hitlModal.draftReport);
-    setSelectedProfileId(hitlModal.chosenProfileId);
-    setUploadBanner({
-      ...res,
-      profileName: chosen?.full_name || hitlModal.chosenProfileId,
-      sourceName: hitlModal.draftReport.source_name,
-      reportDate: hitlModal.draftReport.report_date,
-    });
-    setHitlModal(null);
+      const res = ingestReportWithDedup(finalProfileId, hitlModal.draftReport);
+      setHitlModal(null);
+      setSelectedProfileId(finalProfileId);
+      setUploadBanner({
+        ...res,
+        profileName: finalProfileName,
+        sourceName: hitlModal.draftReport.source_name,
+        reportDate: hitlModal.draftReport.report_date,
+      });
+      setUploadFile(null);
+      setUploadFileName('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (!res.blockedDuplicate) {
+        setActiveTab('ANALYTICS');
+        if (typeof window !== 'undefined') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+      showToast(
+        res.blockedDuplicate
+          ? `Duplicate report blocked for ${finalProfileName} (${hitlModal.draftReport.source_name} • ${formatShortDate(
+              hitlModal.draftReport.report_date
+            )}).`
+          : `Report saved to ${finalProfileName}. Showing updated Longitudinal Trends.`,
+        res.blockedDuplicate ? 'warning' : 'success'
+      );
+    } catch (err) {
+      const msg = err?.message || 'Failed to save report mapping.';
+      setHitlModal((h) => (h ? { ...h, errorMessage: msg } : h));
+      showToast(msg, 'error');
+    } finally {
+      hitlLockRef.current = false;
+      setHitlSubmitting(false);
+    }
   };
 
-  // ============================================================================
-  // ABDM / ABHA PULL (SANDBOX BASELINE + LIVE V3 CONSENT WORKFLOW)
-  // ============================================================================
   const handleAbhaPull = async () => {
-    const effectiveAbdmMode = mode === 'LIVE' ? 'LIVE_V3' : abdmMode;
-
     if (!selectedProfile || selectedProfile.deleted_at) {
-      showToast('Select an active profile to pull ABHA records.', 'error');
+      showToast('Select an active profile before initiating an ABDM pull.', 'error');
       return;
     }
-    if (effectiveAbdmMode === 'LIVE_V3' && !selectedProfile.abha_address) {
-      showToast('Link an ABHA Address (e.g., name@abdm) using Edit Profile first.', 'error');
+
+    const abhaAddr = (selectedProfile.abha_address || '').trim();
+    if ((mode === 'LIVE' || abdmMode === 'LIVE_V3') && !abhaAddr) {
+      showToast('Add an ABHA Address (e.g., name@sbx or name@abdm) via Edit ABHA first.', 'error');
       return;
     }
 
     setAbdmBusy(true);
     setAbdmResult(null);
 
-    if (mode === 'LIVE') {
-      try {
+    try {
+      if (mode === 'LIVE') {
         const res = await fetch(`${API_BASE}/v1/abdm/v3/consent/init`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          cache: 'no-store',
           body: JSON.stringify({
             profile_id: selectedProfile.profile_id,
-            abha_address: selectedProfile.abha_address || null,
+            abha_address: abhaAddr,
             lookback_days: 90,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'ABDM V3 consent request failed');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || `ABDM V3 consent init failed (HTTP ${res.status})`);
+        }
         setAbdmConsentState({
-          requestId: data.consent_request_id,
+          requestId: data.consent_request_id || data.request_id || 'PENDING',
           status: data.status || 'REQUESTED',
-          abhaAddress: data.abha_address || selectedProfile.abha_address,
+          abhaAddress: abhaAddr,
         });
         showToast(
-          'ABDM V3 consent request sent. Approve it in your ABHA App, then click Refresh Status.',
+          `ABDM V3 consent request sent to ${abhaAddr}. Approve it in your ABHA app, then click Refresh Consent Status.`,
           'success'
         );
-        setAbdmBusy(false);
-        return;
-      } catch (err) {
-        setAbdmBusy(false);
-        showToast(err.message, 'error');
         return;
       }
-    }
 
-    const pullDate = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const fhirReport = {
-      report_id: `RPT-ABDM-${Math.random().toString(16).slice(2, 7).toUpperCase()}`,
-      source_type: 'ABDM_FHIR',
-      source_name:
-        effectiveAbdmMode === 'LIVE_V3'
-          ? 'ABDM HIE-CM Live (Max Lab HIP)'
-          : 'ABDM Sandbox FHIR Baseline',
-      report_date: pullDate,
-      file_name: `ABDM_FHIR_R4_${pullDate}.json`,
-      observations: [
-        { loinc_code: '4548-4', parameter: 'HbA1c', value: 6.6, unit: '%', ref_low: 4.0, ref_high: 5.6 },
-        { loinc_code: '1558-6', parameter: 'Fasting Blood Glucose', value: 124, unit: 'mg/dL', ref_low: 70, ref_high: 99 },
-        { loinc_code: '13457-7', parameter: 'LDL Cholesterol', value: 129, unit: 'mg/dL', ref_low: 0, ref_high: 100 },
-        { loinc_code: '718-7', parameter: 'Hemoglobin', value: 14.3, unit: 'g/dL', ref_low: 13.0, ref_high: 17.0 },
-      ],
-    };
-
-    if (effectiveAbdmMode === 'LIVE_V3') {
-      const reqId = `ABDM-V3-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
-      setAbdmConsentState({
-        requestId: reqId,
-        status: 'AWAITING_PHR_APPROVAL',
-        abhaAddress: selectedProfile.abha_address,
-      });
-      setTimeout(() => {
+      // Interactive Demo mode
+      if (abdmMode === 'LIVE_V3') {
+        const reqId = `ABDM-V3-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
         setAbdmConsentState({
           requestId: reqId,
-          status: 'GRANTED_DECRYPTING_FIDELIUS',
-          abhaAddress: selectedProfile.abha_address,
+          status: 'REQUESTED (Approve in ABHA PHR App)',
+          abhaAddress: abhaAddr,
         });
-        setTimeout(() => {
-          const outcome = ingestReportWithDedup(selectedProfile.profile_id, fhirReport);
-          setAbdmConsentState({
-            requestId: reqId,
-            status: 'COMPLETED',
-            abhaAddress: selectedProfile.abha_address,
-          });
-          setAbdmResult({
-            ...outcome,
-            sourceName: fhirReport.source_name,
-            reportDate: fhirReport.report_date,
-            observations: fhirReport.observations,
-          });
-          setAbdmBusy(false);
-        }, 700);
-      }, 800);
-    } else {
-      setTimeout(() => {
-        const outcome = ingestReportWithDedup(selectedProfile.profile_id, fhirReport);
-        setAbdmResult({
-          ...outcome,
-          sourceName: fhirReport.source_name,
-          reportDate: fhirReport.report_date,
-          observations: fhirReport.observations,
-        });
-        setAbdmBusy(false);
-      }, 450);
+        showToast(`Demo ABDM V3 consent request ${reqId} initiated for ${abhaAddr}.`, 'info');
+        return;
+      }
+
+      const baselineDate = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      const fhirReport = {
+        report_id: `RPT-ABDM-${Math.random().toString(16).slice(2, 8).toUpperCase()}`,
+        source_type: 'ABDM_FHIR',
+        source_name: 'ABDM Sandbox Diagnostics HIP',
+        report_date: baselineDate,
+        file_name: `FHIR_DiagnosticReport_${baselineDate}.json`,
+        observations: [
+          { loinc_code: '4548-4', parameter: 'HbA1c', value: 6.6, unit: '%', ref_low: 4.0, ref_high: 5.6 },
+          { loinc_code: '1558-6', parameter: 'Fasting Blood Glucose', value: 124, unit: 'mg/dL', ref_low: 70, ref_high: 99 },
+          { loinc_code: '13457-7', parameter: 'LDL Cholesterol', value: 129, unit: 'mg/dL', ref_low: 0, ref_high: 100 },
+          { loinc_code: '718-7', parameter: 'Hemoglobin', value: 14.3, unit: 'g/dL', ref_low: 13.0, ref_high: 17.0 },
+        ],
+      };
+
+      const res = ingestReportWithDedup(selectedProfile.profile_id, fhirReport);
+      setAbdmResult({
+        ...res,
+        sourceName: fhirReport.source_name,
+        reportDate: fhirReport.report_date,
+        observations: fhirReport.observations,
+      });
+      showToast('90-Day ABDM Sandbox FHIR R4 baseline pulled and deduplicated.', 'success');
+    } catch (err) {
+      showToast(err.message || 'ABDM pull failed.', 'error');
+    } finally {
+      setAbdmBusy(false);
     }
   };
 
@@ -1708,6 +3393,8 @@ export default function App() {
                   setOtpNotice('');
                   setResendCooldown(0);
                   setOtp(next === 'LIVE' ? '' : '123456');
+                  setUploadSourceName(next === 'LIVE' ? '' : 'Dr. Lal PathLabs');
+                  setUploadReportDate(next === 'LIVE' ? '' : getTodayYmd());
                 }}
                 className="text-xs bg-blue-800 hover:bg-blue-900 px-2.5 py-1 rounded-full border border-blue-500 font-medium"
               >
@@ -1823,102 +3510,141 @@ export default function App() {
     ? profileReports
     : profileReports.filter((r) => !r.deleted_at);
 
+  const filteredReports = visibleReports.filter((rep) => {
+    const q = reportSearch.trim().toLowerCase();
+    if (!q) return true;
+    const inHeader =
+      (rep.source_name || '').toLowerCase().includes(q) ||
+      (rep.file_name || '').toLowerCase().includes(q) ||
+      (rep.report_id || '').toLowerCase().includes(q) ||
+      (rep.report_date || '').toLowerCase().includes(q) ||
+      formatShortDate(rep.report_date).toLowerCase().includes(q);
+    const inObs = (rep.observations || []).some(
+      (o) =>
+        (o.parameter || '').toLowerCase().includes(q) ||
+        (o.raw_parameter || '').toLowerCase().includes(q)
+    );
+    return inHeader || inObs;
+  });
+
   const deletedReportsCount = profileReports.filter((r) => Boolean(r.deleted_at)).length;
+  const activeReportsCount = profileReports.filter((r) => !r.deleted_at).length;
+
+  const toggleReportExpand = (reportId, currentExpanded) => {
+    setExpandedReportIds((prev) => ({ ...prev, [reportId]: !currentExpanded }));
+  };
+
+  const setAllReportsExpanded = (expand) => {
+    const next = {};
+    for (const rep of filteredReports) {
+      next[rep.report_id] = expand;
+    }
+    setExpandedReportIds(next);
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
-      {/* ================================================================== */}
-      {/* TOP NAVIGATION HEADER                                              */}
-      {/* ================================================================== */}
-      <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      {/* Full-Screen Animated Organ-Loop Busy Overlay During File Upload & Final Save */}
+      <OrganUploadBusyOverlay
+        visible={uploadBusy || hitlSubmitting}
+        fileName={uploadFileName}
+        phaseLabel={
+          hitlSubmitting
+            ? 'Saving Report & Updating Longitudinal Trends'
+            : 'Uploading File & Running Clinical Vision OCR'
+        }
+      />
+
+      {/* Floating Toast Notification (above modal backdrops) */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-[60] max-w-md rounded-xl px-4 py-3 text-xs font-semibold shadow-xl border flex items-center gap-2 ${
+            toast.tone === 'error'
+              ? 'bg-red-600 text-white border-red-700'
+              : toast.tone === 'warning'
+              ? 'bg-amber-500 text-slate-950 border-amber-600'
+              : toast.tone === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-700'
+              : 'bg-slate-900 text-white border-slate-800'
+          }`}
+        >
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="p-0.5 rounded hover:bg-black/15"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Top Sticky Clinical Header */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <HeartPulse className="w-6 h-6 text-emerald-400 shrink-0" />
+            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm">
+              <HeartPulse className="w-5 h-5" />
+            </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-bold text-base tracking-tight">MedSaar Clinical Vault</span>
-                <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-blue-800/80 text-blue-100 border border-blue-600/60">
-                  {mode === 'LIVE' ? 'Live Cloud Run API' : 'Interactive Demo'}
+                <h1 className="text-base font-bold tracking-tight text-slate-900">MedSaar</h1>
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                    mode === 'LIVE'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {mode === 'LIVE' ? 'LIVE CLOUD VAULT' : 'INTERACTIVE DEMO'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 hidden sm:block">
-                Zero-PII Multi-Profile Report Analyzer • Source+Date Dedup • 30-Day Soft-Delete
+              <p className="text-[11px] text-slate-500">
+                Zero-PII Medical Report Vault &amp; Longitudinal Trend Analyzer
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {mode === 'LIVE' && selectedProfile && (
+              <button
+                type="button"
+                onClick={() => fetchLiveReportsForProfile(selectedProfile.profile_id)}
+                disabled={loadingReports}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg transition disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingReports ? 'animate-spin' : ''}`} />
+                Sync
+              </button>
+            )}
             {selectedProfile && !selectedProfile.deleted_at && (
               <button
+                type="button"
                 onClick={handleDoctorExport}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg transition"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 px-3 py-1.5 rounded-lg transition"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Doctor PDF</span>
+                <Download className="w-3.5 h-3.5" /> Doctor PDF
               </button>
             )}
             <button
-              onClick={() => openCreateProfileModal(false)}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg transition"
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-200 px-3 py-1.5 rounded-lg transition"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Add Profile</span>
-            </button>
-            <button
-              onClick={() => {
-                resetRecaptcha();
-                firebaseConfirmRef.current = null;
-                setToken(null);
-                setOtpSent(false);
-                setOtpNotice('');
-                setAuthError('');
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
+              <LogOut className="w-3.5 h-3.5" /> Sign Out
             </button>
           </div>
         </div>
       </header>
 
-      {/* ================================================================== */}
-      {/* MANDATORY NON-DIAGNOSTIC CLINICAL DISCLAIMER BANNER                */}
-      {/* ================================================================== */}
-      <div className="bg-amber-50 border-b border-amber-200 text-amber-950 px-4 py-2 text-xs">
-        <div className="max-w-7xl mx-auto flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-          <span className="font-medium">{MANDATORY_DISCLAIMER}</span>
+      {/* Unremovable Clinical Safety & Non-Diagnostic Guardrail Banner */}
+      <div className="bg-amber-50 border-b border-amber-200 px-4 py-2">
+        <div className="max-w-7xl mx-auto flex items-center gap-2 text-[11px] font-medium text-amber-950">
+          <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+          <span>{MANDATORY_DISCLAIMER}</span>
         </div>
       </div>
-
-      {/* ================================================================== */}
-      {/* TOAST NOTIFICATION                                                 */}
-      {/* ================================================================== */}
-      {toast && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
-          <div
-            className={`rounded-xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 border shadow-sm ${
-              toast.tone === 'error'
-                ? 'bg-red-50 border-red-200 text-red-800'
-                : toast.tone === 'warning'
-                ? 'bg-amber-50 border-amber-200 text-amber-900'
-                : toast.tone === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-blue-50 border-blue-200 text-blue-900'
-            }`}
-          >
-            <span>{toast.message}</span>
-            <button
-              onClick={() => setToast(null)}
-              className="p-1 rounded hover:bg-black/5"
-              aria-label="Dismiss notice"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-5 space-y-5">
         {/* ================================================================ */}
@@ -2169,124 +3895,152 @@ export default function App() {
             </div>
 
             {/* ============================================================ */}
-            {/* TAB 1: LONGITUDINAL TRENDS & PERSISTENT ALERTS               */}
+            {/* TAB 1: LONGITUDINAL TRENDS & PERSISTENT OUT-OF-RANGE ALERTS  */}
             {/* ============================================================ */}
             {activeTab === 'ANALYTICS' && (
               <div className="space-y-5">
+                {/* Persistent Out-of-Range Specialist Routing Alerts */}
                 {analytics.persistentAlerts.length > 0 && (
-                  <div className="bg-red-50 border border-red-200 rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center gap-2 text-red-900">
-                      <ShieldAlert className="w-5 h-5 text-red-600 shrink-0" />
-                      <h3 className="text-sm font-bold">
-                        Persistent Out-of-Range Parameters (≥ 2 Consecutive Reports)
-                      </h3>
+                  <div className="bg-red-50 border border-red-200 rounded-2xl p-4 sm:p-5 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
+                      <div>
+                        <h3 className="text-sm font-bold text-red-950">
+                          Persistent Out-of-Range Parameters ({analytics.persistentAlerts.length})
+                        </h3>
+                        <p className="text-xs text-red-800">
+                          Parameters remaining outside allowable reference bounds across 2 or more
+                          consecutive reports. Validate with a verified clinician.
+                        </p>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {analytics.persistentAlerts.map((alert) => (
                         <div
                           key={alert.parameter}
-                          className="bg-white rounded-xl p-3 border border-red-200/80 text-xs space-y-1"
+                          className="bg-white rounded-xl border border-red-200 p-3.5 text-xs space-y-1.5"
                         >
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-slate-900">{alert.parameter}</span>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700">
-                              {alert.flag} × {alert.consecutive_count}
+                            <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-bold text-[10px]">
+                              {alert.flag} × {alert.consecutive_count} Reports
                             </span>
                           </div>
                           <p className="text-slate-600">{alert.note}</p>
-                          <p className="text-[11px] font-semibold text-blue-700">
+                          <div className="pt-1 text-[11px] font-semibold text-blue-800">
                             Suggested Consultation: {alert.suggested_specialist}
-                          </p>
+                          </div>
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
 
-                {loadingReports ? (
+                {loadingReports && analytics.parameters.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500">
-                    Loading encrypted clinical trends...
+                    Loading longitudinal lab trends from vault...
                   </div>
                 ) : analytics.parameters.length === 0 ? (
-                  <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
-                    <Activity className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                    <p className="text-sm font-semibold text-slate-700">
-                      No active lab readings available
+                  <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
+                    <Activity className="w-8 h-8 text-slate-400 mx-auto" />
+                    <p className="text-sm font-bold text-slate-800">
+                      No longitudinal lab trends yet for {selectedProfile.full_name}
                     </p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Upload a report, pull via ABHA, or restore a soft-deleted report from the
-                      Reports Vault.
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      Upload a lab PDF/scan or pull an ABHA diagnostic report to track biomarker
+                      trends against allowable ranges.
                     </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('UPLOAD_ABDM')}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl transition"
+                    >
+                      <FileUp className="w-4 h-4" /> Upload First Report
+                    </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                    <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2 shadow-sm">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                        Tracked Biomarkers ({analytics.parameters.length})
-                      </h3>
-                      {analytics.parameters.map((p) => {
-                        const abnormal = p.latest_flag !== 'NORMAL';
-                        const active = activeParam?.parameter === p.parameter;
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    {/* Left Parameter List */}
+                    <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2.5 max-h-[560px] overflow-y-auto">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          Canonical Biomarkers ({analytics.parameters.length})
+                        </h3>
+                        <span className="text-[10px] text-slate-400">LOINC-Unified</span>
+                      </div>
+                      {analytics.parameters.map((param) => {
+                        const isSelected = activeParam?.parameter === param.parameter;
+                        const isAbnormal = param.latest_flag !== 'NORMAL';
                         return (
                           <button
-                            key={p.parameter}
-                            onClick={() => setSelectedParamName(p.parameter)}
-                            className={`w-full text-left p-3 rounded-xl border transition flex items-center justify-between ${
-                              active
-                                ? 'bg-blue-50 border-blue-500'
-                                : 'bg-white border-slate-200 hover:border-blue-200'
+                            key={param.parameter}
+                            type="button"
+                            onClick={() => setSelectedParamName(param.parameter)}
+                            className={`w-full text-left rounded-xl border p-3 transition ${
+                              isSelected
+                                ? 'bg-blue-50 border-blue-500 ring-1 ring-blue-500/20'
+                                : 'bg-white border-slate-200 hover:border-blue-300'
                             }`}
                           >
-                            <div>
-                              <div className="text-xs font-bold text-slate-900">{p.parameter}</div>
-                              <div className="text-[11px] text-slate-500">
-                                {p.history.length} reading{p.history.length > 1 ? 's' : ''} •{' '}
-                                {p.trend_direction}
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="text-xs font-bold text-slate-900">
+                                  {param.parameter}
+                                </div>
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  {param.history.length} reading
+                                  {param.history.length === 1 ? '' : 's'} • Latest{' '}
+                                  {formatShortDate(param.latest_date)}
+                                </div>
                               </div>
-                            </div>
-                            <div className="text-right">
-                              <div
-                                className={`text-sm font-bold ${
-                                  abnormal ? 'text-red-600' : 'text-emerald-700'
-                                }`}
-                              >
-                                {p.latest_value}{' '}
-                                <span className="text-[10px] font-normal">{p.unit}</span>
+                              <div className="text-right">
+                                <div
+                                  className={`text-xs font-bold ${
+                                    isAbnormal ? 'text-red-700' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {param.latest_value} {param.unit}
+                                </div>
+                                <span
+                                  className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                    isAbnormal
+                                      ? 'bg-red-100 text-red-700'
+                                      : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
+                                  {param.latest_flag}
+                                </span>
                               </div>
-                              <span
-                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                                  abnormal
-                                    ? 'bg-red-100 text-red-700'
-                                    : 'bg-emerald-100 text-emerald-700'
-                                }`}
-                              >
-                                {p.latest_flag}
-                              </span>
                             </div>
                           </button>
                         );
                       })}
                     </div>
 
-                    <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                      {activeParam && (
-                        <>
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                            <div>
+                    {/* Right Trend Chart & History Table */}
+                    {activeParam && (
+                      <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
                               <h3 className="text-base font-bold text-slate-900">
-                                {activeParam.parameter}{' '}
-                                <span className="text-xs font-mono font-normal text-slate-400">
-                                  (LOINC {activeParam.loinc_code})
-                                </span>
+                                {activeParam.parameter}
                               </h3>
-                              <p className="text-xs text-slate-500">
-                                Reference Range: {activeParam.ref_low ?? '—'} –{' '}
-                                {activeParam.ref_high ?? '—'} {activeParam.unit} • Deduplicated by
-                                Source &amp; Date
-                              </p>
+                              <span className="text-[10px] font-mono bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                                LOINC {activeParam.loinc_code || '—'}
+                              </span>
                             </div>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              Allowable Range:{' '}
+                              <strong>
+                                {activeParam.ref_low ?? '—'} – {activeParam.ref_high ?? '—'}{' '}
+                                {activeParam.unit}
+                              </strong>
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 text-xs">
                             <span
-                              className={`inline-flex items-center gap-1 text-xs font-bold px-3 py-1 rounded-full ${
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold ${
                                 activeParam.latest_flag !== 'NORMAL'
                                   ? 'bg-red-100 text-red-700'
                                   : 'bg-emerald-100 text-emerald-700'
@@ -2294,170 +4048,389 @@ export default function App() {
                             >
                               {activeParam.trend_direction.startsWith('Rising') ? (
                                 <TrendingUp className="w-3.5 h-3.5" />
-                              ) : (
+                              ) : activeParam.trend_direction.startsWith('Falling') ? (
                                 <TrendingDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <Activity className="w-3.5 h-3.5" />
                               )}
                               {activeParam.trend_direction}
                             </span>
                           </div>
+                        </div>
 
-                          <TrendLineChart param={activeParam} />
+                        <TrendLineChart param={activeParam} />
 
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-xs">
-                              <thead>
-                                <tr className="text-left text-slate-500 border-b border-slate-200">
-                                  <th className="py-2 pr-3">Report Date</th>
-                                  <th className="py-2 pr-3">Source / Lab</th>
-                                  <th className="py-2 pr-3">Value</th>
-                                  <th className="py-2">Status</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100">
-                                {activeParam.history.map((row, idx) => (
-                                  <tr key={`${row.report_id}-${idx}`}>
-                                    <td className="py-2 pr-3 font-medium">
-                                      {formatShortDate(row.report_date)}
+                        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                          <table className="w-full text-xs text-left border-collapse">
+                            <thead>
+                              <tr className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                                <th className="py-2 px-3">Test Date</th>
+                                <th className="py-2 px-3">Lab / Source</th>
+                                <th className="py-2 px-3">Observed Value</th>
+                                <th className="py-2 px-3">Allowable Range</th>
+                                <th className="py-2 px-3">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {[...activeParam.history].reverse().map((h, idx) => {
+                                const isAbnormal = h.flag !== 'NORMAL';
+                                return (
+                                  <tr
+                                    key={`${h.report_id}-${idx}`}
+                                    className={isAbnormal ? 'bg-red-50/40' : ''}
+                                  >
+                                    <td className="py-2 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                                      {formatShortDate(h.report_date)}
                                     </td>
-                                    <td className="py-2 pr-3 text-slate-600">{row.source_name}</td>
-                                    <td className="py-2 pr-3 font-bold">
-                                      {row.value} {row.unit}
+                                    <td className="py-2 px-3 text-slate-700">
+                                      <div>{h.source_name || 'Lab Report'}</div>
+                                      {h.raw_parameter &&
+                                        h.raw_parameter.toLowerCase() !==
+                                          activeParam.parameter.toLowerCase() && (
+                                          <div className="text-[10px] text-slate-400">
+                                            Lab label: {h.raw_parameter}
+                                          </div>
+                                        )}
                                     </td>
-                                    <td className="py-2">
+                                    <td
+                                      className={`py-2 px-3 font-bold whitespace-nowrap ${
+                                        isAbnormal ? 'text-red-700' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {h.value} {h.unit}
+                                    </td>
+                                    <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                                      {h.ref_low ?? '—'} – {h.ref_high ?? '—'} {h.unit}
+                                    </td>
+                                    <td className="py-2 px-3 whitespace-nowrap">
                                       <span
                                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                          row.flag !== 'NORMAL'
+                                          isAbnormal
                                             ? 'bg-red-100 text-red-700'
                                             : 'bg-emerald-100 text-emerald-700'
                                         }`}
                                       >
-                                        {row.flag}
+                                        {h.flag}
                                       </span>
                                     </td>
                                   </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        </>
-                      )}
-                    </div>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
             {/* ============================================================ */}
-            {/* TAB 2: REPORTS VAULT (SOFT DELETE + GREYED-OUT 30-DAY RESTORE) */}
+            {/* TAB 2: REPORTS VAULT (STRUCTURED MASTER-DETAIL TABULAR VIEW) */}
             {/* ============================================================ */}
             {activeTab === 'REPORTS' && (
-              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
                       Ingested Reports for {selectedProfile.full_name}
                     </h3>
-                    <p className="text-xs text-slate-500">
-                      Reports are deduplicated automatically by{' '}
-                      <strong>Source + Report Date</strong>. Soft-deleted reports remain greyed out
-                      for 30 days with one-click recovery.
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Displays both <strong>Test Date</strong> (printed on report) and{' '}
+                      <strong>Uploaded On</strong> (actual upload date/time). Duplicates matching{' '}
+                      <strong>Profile + Lab Name + Test Date</strong> are automatically prevented.
                     </p>
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showDeletedReports}
-                      onChange={(e) => setShowDeletedReports(e.target.checked)}
-                      className="rounded border-slate-300"
-                    />
-                    Show Deleted Reports ({deletedReportsCount})
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={reportAbnormalOnly}
+                        onChange={(e) => setReportAbnormalOnly(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Out-of-Range Only
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showDeletedReports}
+                        onChange={(e) => setShowDeletedReports(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      Show Deleted ({deletedReportsCount})
+                    </label>
+                  </div>
                 </div>
 
-                {visibleReports.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-8 text-center">No reports to display.</p>
+                {/* Search & Expand/Collapse Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="relative flex-1 min-w-[220px] max-w-md">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={reportSearch}
+                      onChange={(e) => setReportSearch(e.target.value)}
+                      placeholder="Filter by lab name, test date, file, or biomarker..."
+                      className="w-full rounded-xl border border-slate-300 pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-slate-500 font-medium">
+                      Showing {filteredReports.length} of {visibleReports.length} report(s) ({activeReportsCount} active)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAllReportsExpanded(true)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
+                    >
+                      Expand All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllReportsExpanded(false)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
+                    >
+                      Collapse All
+                    </button>
+                  </div>
+                </div>
+
+                {filteredReports.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-8 text-center">
+                    No reports match your current filter.
+                  </p>
                 ) : (
-                  <div className="space-y-3">
-                    {visibleReports.map((rep) => {
-                      const isDeleted = Boolean(rep.deleted_at);
-                      const daysLeft = getDaysUntilPurge(rep.purge_after);
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                          <th className="py-2.5 pl-3 pr-2 w-8" />
+                          <th className="py-2.5 px-3 whitespace-nowrap">Test Date</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Uploaded On</th>
+                          <th className="py-2.5 px-3">Lab / Source</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Biomarkers</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                          <th className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {filteredReports.map((rep, idx) => {
+                          const isDeleted = Boolean(rep.deleted_at);
+                          const daysLeft = getDaysUntilPurge(rep.purge_after);
+                          const allObs = rep.observations || [];
+                          const abnormalCount = allObs.filter((o) => o.flag !== 'NORMAL').length;
+                          const shownObs = reportAbnormalOnly
+                            ? allObs.filter((o) => o.flag !== 'NORMAL')
+                            : allObs;
+                          const isExpanded =
+                            expandedReportIds[rep.report_id] !== undefined
+                              ? Boolean(expandedReportIds[rep.report_id])
+                              : idx === 0 && !isDeleted;
 
-                      return (
-                        <div
-                          key={rep.report_id}
-                          className={`rounded-xl border p-4 transition ${
-                            isDeleted
-                              ? 'bg-slate-100/90 border-dashed border-slate-300 opacity-65 grayscale'
-                              : 'bg-white border-slate-200 hover:border-blue-300'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span
-                                  className={`text-sm font-bold ${
-                                    isDeleted ? 'line-through text-slate-500' : 'text-slate-900'
-                                  }`}
-                                >
-                                  {rep.source_name}
-                                </span>
-                                <span className="text-[10px] font-mono bg-slate-100 border border-slate-200 text-slate-600 px-2 py-0.5 rounded">
-                                  {rep.report_id}
-                                </span>
-                                <span className="text-[10px] font-semibold bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
-                                  {rep.source_type}
-                                </span>
-                                {rep.deduplicated_merges > 0 && !isDeleted && (
-                                  <span className="text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded">
-                                    Deduplicated ({rep.deduplicated_merges} merge)
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-slate-500">
-                                Report Date: <strong>{formatShortDate(rep.report_date)}</strong> •
-                                File: {rep.file_name || '—'} • {(rep.observations || []).length}{' '}
-                                biomarkers
-                              </p>
-                              <div className="flex flex-wrap gap-1.5 pt-1">
-                                {(rep.observations || []).map((obs, i) => (
-                                  <span
-                                    key={i}
-                                    className="text-[11px] bg-slate-50 border border-slate-200 rounded-md px-2 py-0.5 text-slate-700"
+                          return (
+                            <React.Fragment key={rep.report_id}>
+                              <tr
+                                onClick={() => toggleReportExpand(rep.report_id, isExpanded)}
+                                className={`cursor-pointer transition ${
+                                  isDeleted
+                                    ? 'bg-slate-100/80 text-slate-500 opacity-75'
+                                    : isExpanded
+                                    ? 'bg-blue-50/40'
+                                    : 'bg-white hover:bg-slate-50/80'
+                                }`}
+                              >
+                                <td className="py-3 pl-3 pr-2 align-middle text-slate-500">
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-4 h-4 text-blue-600" />
+                                  ) : (
+                                    <ChevronRight className="w-4 h-4" />
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  <div className="font-bold text-slate-900">
+                                    {formatShortDate(rep.report_date)}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    {rep.report_id}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap text-slate-700">
+                                  <div className="font-medium">
+                                    {formatDateTime(rep.uploaded_at || rep.created_at)}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {rep.source_type}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle">
+                                  <div
+                                    className={`font-bold ${
+                                      isDeleted ? 'line-through text-slate-500' : 'text-slate-900'
+                                    }`}
                                   >
-                                    {obs.parameter}: <strong>{obs.value}</strong> {obs.unit}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
+                                    {rep.source_name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 truncate max-w-[240px]">
+                                    {rep.file_name || '—'}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold text-[11px]">
+                                      {allObs.length} test{allObs.length === 1 ? '' : 's'}
+                                    </span>
+                                    {abnormalCount > 0 && !isDeleted && (
+                                      <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-700 font-bold text-[10px]">
+                                        {abnormalCount} Out of Range
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 align-middle whitespace-nowrap">
+                                  {!isDeleted ? (
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[10px]">
+                                        Active
+                                      </span>
+                                      {rep.deduplicated_merges > 0 && (
+                                        <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold text-[10px]">
+                                          Deduped
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-semibold text-[10px]">
+                                      <Clock className="w-3 h-3" /> Purge in {daysLeft}d
+                                    </span>
+                                  )}
+                                </td>
+                                <td
+                                  className="py-3 pl-3 pr-4 align-middle text-right whitespace-nowrap"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleReportExpand(rep.report_id, isExpanded)}
+                                      className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-[11px]"
+                                    >
+                                      {isExpanded ? 'Hide Table' : 'View Table'}
+                                    </button>
+                                    {!isDeleted ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmModal({ type: 'REPORT', target: rep })
+                                        }
+                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-2.5 py-1 rounded-lg"
+                                      >
+                                        <Trash2 className="w-3 h-3" /> Delete
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRestoreReport(rep)}
+                                        disabled={Boolean(selectedProfile.deleted_at)}
+                                        className="inline-flex items-center gap-1 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-2.5 py-1 rounded-lg"
+                                      >
+                                        <RotateCcw className="w-3 h-3" /> Restore
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
 
-                            <div className="flex items-center gap-2">
-                              {!isDeleted ? (
-                                <button
-                                  onClick={() => setConfirmModal({ type: 'REPORT', target: rep })}
-                                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-1.5 rounded-lg"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete Report
-                                </button>
-                              ) : (
-                                <div className="flex flex-col items-end gap-1.5">
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
-                                    <Clock className="w-3.5 h-3.5" /> Permanent delete in {daysLeft}{' '}
-                                    days
-                                  </span>
-                                  <button
-                                    onClick={() => handleRestoreReport(rep)}
-                                    disabled={Boolean(selectedProfile.deleted_at)}
-                                    className="inline-flex items-center gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg"
-                                  >
-                                    <RotateCcw className="w-3.5 h-3.5" /> Restore Report
-                                  </button>
-                                </div>
+                              {/* Expanded Biomarker Results Sub-Table */}
+                              {isExpanded && (
+                                <tr className="bg-slate-50/70">
+                                  <td colSpan={7} className="px-4 py-3 border-t border-slate-200/80">
+                                    {shownObs.length === 0 ? (
+                                      <p className="text-[11px] text-slate-500 py-2 text-center">
+                                        {allObs.length === 0
+                                          ? 'No structured biomarkers stored for this report.'
+                                          : 'All parameters in this report are within the allowable reference range.'}
+                                      </p>
+                                    ) : (
+                                      <div className="overflow-x-auto bg-white rounded-xl border border-slate-200">
+                                        <table className="w-full text-xs text-left border-collapse">
+                                          <thead>
+                                            <tr className="bg-slate-100/70 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                                              <th className="py-2 px-3">Biomarker Parameter</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">LOINC</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Observed Value</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Unit</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Allowable Range</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Status</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-slate-100">
+                                            {shownObs.map((obs, obsIdx) => {
+                                              const isAbnormal = obs.flag !== 'NORMAL';
+                                              return (
+                                                <tr
+                                                  key={`${rep.report_id}-obs-${obsIdx}`}
+                                                  className={
+                                                    isAbnormal ? 'bg-red-50/40' : 'hover:bg-slate-50/60'
+                                                  }
+                                                >
+                                                  <td className="py-2 px-3">
+                                                    <div className="font-semibold text-slate-900">
+                                                      {obs.parameter}
+                                                    </div>
+                                                    {obs.raw_parameter &&
+                                                      obs.raw_parameter.toLowerCase() !==
+                                                        obs.parameter.toLowerCase() && (
+                                                        <div className="text-[10px] text-slate-400">
+                                                          Lab label: {obs.raw_parameter}
+                                                        </div>
+                                                      )}
+                                                  </td>
+                                                  <td className="py-2 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                                    {obs.loinc_code || '—'}
+                                                  </td>
+                                                  <td
+                                                    className={`py-2 px-3 font-bold whitespace-nowrap ${
+                                                      isAbnormal ? 'text-red-700' : 'text-slate-900'
+                                                    }`}
+                                                  >
+                                                    {obs.value}
+                                                  </td>
+                                                  <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                                                    {obs.unit || '—'}
+                                                  </td>
+                                                  <td className="py-2 px-3 text-slate-600 whitespace-nowrap">
+                                                    {obs.ref_low != null || obs.ref_high != null
+                                                      ? `${obs.ref_low ?? '—'} – ${obs.ref_high ?? '—'}`
+                                                      : '—'}
+                                                  </td>
+                                                  <td className="py-2 px-3 whitespace-nowrap">
+                                                    <span
+                                                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                                        isAbnormal
+                                                          ? 'bg-red-100 text-red-700'
+                                                          : 'bg-emerald-100 text-emerald-700'
+                                                      }`}
+                                                    >
+                                                      {obs.flag}
+                                                    </span>
+                                                  </td>
+                                                </tr>
+                                              );
+                                            })}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
                               )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>
@@ -2479,8 +4452,10 @@ export default function App() {
                         1. Upload Scan / PDF / Partner Report
                       </h3>
                       <p className="text-xs text-slate-500">
-                        Automatically deduplicates by <strong>Source + Report Date</strong> &amp;
-                        checks 75% fuzzy name match.
+                        Uploading to{' '}
+                        <strong className="text-slate-800">{selectedProfile.full_name}</strong> •
+                        Checks &lt;75% mismatch, suggests &gt;80% family matches, or creates a new
+                        profile.
                       </p>
                     </div>
                   </div>
@@ -2493,7 +4468,7 @@ export default function App() {
                       <select
                         value={uploadSourceType}
                         onChange={(e) => setUploadSourceType(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
                       >
                         {SOURCE_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -2504,14 +4479,21 @@ export default function App() {
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Lab / Source Name
+                        Lab / Source Name{' '}
+                        {mode === 'LIVE' && (
+                          <span className="font-normal text-slate-400">(Optional override)</span>
+                        )}
                       </label>
                       <input
                         type="text"
                         value={uploadSourceName}
                         onChange={(e) => setUploadSourceName(e.target.value)}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                        placeholder="e.g., Dr. Lal PathLabs"
+                        placeholder={
+                          mode === 'LIVE'
+                            ? 'Leave blank to auto-detect lab from report'
+                            : 'e.g., Dr. Lal PathLabs'
+                        }
                       />
                     </div>
                   </div>
@@ -2519,7 +4501,10 @@ export default function App() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-600 mb-1">
-                        Report Date
+                        Test / Report Date{' '}
+                        {mode === 'LIVE' && (
+                          <span className="font-normal text-slate-400">(Optional override)</span>
+                        )}
                       </label>
                       <input
                         type="date"
@@ -2527,11 +4512,15 @@ export default function App() {
                         onChange={(e) => setUploadReportDate(e.target.value)}
                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
                       />
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Upload date is recorded automatically as today ({formatShortDate(getTodayYmd())}).
+                        {mode === 'LIVE' ? ' Leave blank to read Test Date from PDF.' : ''}
+                      </p>
                     </div>
                     {mode === 'DEMO' && (
                       <div>
                         <label className="block text-xs font-semibold text-slate-600 mb-1">
-                          Name Printed on Report (Test 75% Gate)
+                          Name Printed on Report (Test 75%/80% Gate)
                         </label>
                         <input
                           type="text"
@@ -2543,8 +4532,41 @@ export default function App() {
                     )}
                   </div>
 
+                  {mode === 'DEMO' && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Age Printed on Report (Demo)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={120}
+                          value={uploadPatientAge}
+                          onChange={(e) => setUploadPatientAge(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Gender Printed on Report (Demo)
+                        </label>
+                        <select
+                          value={uploadPatientGender}
+                          onChange={(e) => setUploadPatientGender(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                        >
+                          <option value="male">Male</option>
+                          <option value="female">Female</option>
+                          <option value="other">Other</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center bg-slate-50">
                     <input
+                      ref={fileInputRef}
                       type="file"
                       accept=".pdf,.jpg,.jpeg,.png"
                       onChange={(e) => {
@@ -2574,23 +4596,38 @@ export default function App() {
                   {uploadBanner && (
                     <div
                       className={`rounded-xl p-3.5 text-xs border ${
-                        uploadBanner.deduplicated
+                        uploadBanner.blockedDuplicate
+                          ? 'bg-red-50 border-red-200 text-red-950'
+                          : uploadBanner.deduplicated
                           ? 'bg-amber-50 border-amber-200 text-amber-950'
                           : 'bg-emerald-50 border-emerald-200 text-emerald-950'
                       }`}
                     >
                       <div className="font-bold flex items-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        {uploadBanner.deduplicated
-                          ? `Deduplicated by Source & Date (${uploadBanner.sourceName} • ${formatShortDate(
+                        {uploadBanner.blockedDuplicate ? (
+                          <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        )}
+                        {uploadBanner.blockedDuplicate
+                          ? `Duplicate Report Prevented (${uploadBanner.sourceName} • Test Date ${formatShortDate(
+                              uploadBanner.reportDate
+                            )})`
+                          : uploadBanner.deduplicated
+                          ? `Deduplicated by Lab & Test Date (${uploadBanner.sourceName} • ${formatShortDate(
                               uploadBanner.reportDate
                             )})`
                           : `Saved New Report ${uploadBanner.reportId}`}
                       </div>
                       <p className="mt-1">
-                        Mapped to <strong>{uploadBanner.profileName}</strong> •{' '}
-                        {uploadBanner.addedCount} new parameter(s) added,{' '}
-                        {uploadBanner.skippedCount} duplicate reading(s) deduplicated.
+                        Profile: <strong>{uploadBanner.profileName}</strong> • Test Date:{' '}
+                        <strong>{formatShortDate(uploadBanner.reportDate)}</strong> • Uploaded On:{' '}
+                        <strong>{formatDateTime(uploadBanner.uploadedAt)}</strong>
+                      </p>
+                      <p className="mt-0.5 text-[11px]">
+                        {uploadBanner.blockedDuplicate
+                          ? `Existing report ${uploadBanner.reportId} already contains this lab & test date — zero duplicate biomarkers created.`
+                          : `${uploadBanner.addedCount} new parameter(s) added, ${uploadBanner.skippedCount} duplicate reading(s) skipped.`}
                       </p>
                     </div>
                   )}
@@ -2830,7 +4867,7 @@ export default function App() {
       {/* ================================================================== */}
       {profileModal && (
         <div
-          onClick={() => setProfileModal(null)}
+          onClick={() => !profileSaving && setProfileModal(null)}
           className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
         >
           <form
@@ -2846,16 +4883,23 @@ export default function App() {
               </h3>
               <button
                 type="button"
+                disabled={profileSaving}
                 onClick={() => setProfileModal(null)}
                 aria-label="Close modal"
                 title="Close and explore page"
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 disabled:opacity-40 transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-5 space-y-3.5 text-xs">
+              {profileModalError && (
+                <div className="rounded-xl bg-red-50 border border-red-200 text-red-800 p-3 text-xs font-medium">
+                  {profileModalError}
+                </div>
+              )}
+
               {profileModal.isMandatory && (
                 <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
                   Create your first profile to start tracking lab reports, or click{' '}
@@ -2958,16 +5002,22 @@ export default function App() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={profileSaving}
                   onClick={() => setProfileModal(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 hover:bg-slate-50"
+                  className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                 >
                   {profileModal.isMandatory ? 'Skip for Now' : 'Cancel'}
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+                  disabled={profileSaving}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold"
                 >
-                  {profileModal.mode === 'CREATE' ? 'Create Profile' : 'Save Changes'}
+                  {profileSaving
+                    ? 'Saving...'
+                    : profileModal.mode === 'CREATE'
+                    ? 'Create Profile'
+                    : 'Save Changes'}
                 </button>
               </div>
             </div>
@@ -2976,62 +5026,384 @@ export default function App() {
       )}
 
       {/* ================================================================== */}
-      {/* MODAL 3: 75% FUZZY NAME MATCH HITL CONFIRMATION                    */}
+      {/* MODAL 3: SMART PROFILE MATCHING (<75% -> >80% OTHER -> NEW PROFILE)*/}
       {/* ================================================================== */}
       {hitlModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 p-5 space-y-4 text-xs">
-            <div className="flex items-center gap-2 text-blue-800">
-              <Shield className="w-5 h-5" />
-              <h3 className="text-sm font-bold">
-                Confirm Profile Mapping ({hitlModal.bestScore}% Match)
-              </h3>
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden text-xs">
+            {/* Modal Header */}
+            <div
+              className={`px-5 py-4 border-b flex items-start justify-between gap-3 ${
+                hitlModal.recommendedAction === 'CREATE_NEW_PROFILE'
+                  ? 'bg-amber-50 border-amber-200'
+                  : hitlModal.recommendedAction === 'USE_OTHER_PROFILE'
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : 'bg-blue-50 border-blue-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <Shield
+                  className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    hitlModal.recommendedAction === 'CREATE_NEW_PROFILE'
+                      ? 'text-amber-700'
+                      : hitlModal.recommendedAction === 'USE_OTHER_PROFILE'
+                      ? 'text-emerald-700'
+                      : 'text-blue-700'
+                  }`}
+                />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {hitlModal.recommendedAction === 'CREATE_NEW_PROFILE'
+                      ? 'New Patient Profile Suggested'
+                      : hitlModal.recommendedAction === 'USE_OTHER_PROFILE'
+                      ? 'Matching Family Profile Found (> 80%)'
+                      : `Confirm Profile Mapping (${hitlModal.targetScore}% Match)`}
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    Uploading to <strong>{hitlModal.targetProfileName}</strong> matched{' '}
+                    <strong
+                      className={
+                        hitlModal.targetScore < 75 ? 'text-red-700' : 'text-blue-700'
+                      }
+                    >
+                      {hitlModal.targetScore}%
+                    </strong>{' '}
+                    with report patient <strong>&quot;{hitlModal.extractedName}&quot;</strong>.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHitlModal(null)}
+                aria-label="Close mapping modal"
+                className="p-1 rounded-lg text-slate-500 hover:bg-black/5"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <p className="text-slate-600">
-              Report name <strong>&quot;{hitlModal.extractedName}&quot;</strong> did not match 100%
-              ({hitlModal.reason}). Select the exact profile to map this report:
-            </p>
-            <div className="space-y-2">
-              {hitlModal.candidates.map((cand) => (
-                <label
-                  key={cand.profile_id}
-                  className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer ${
-                    hitlModal.chosenProfileId === cand.profile_id
-                      ? 'bg-blue-50 border-blue-500'
-                      : 'border-slate-200'
+
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              {/* Contextual Explanation Banner */}
+              {hitlModal.recommendedAction === 'USE_OTHER_PROFILE' && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-emerald-950">
+                  Match with <strong>{hitlModal.targetProfileName}</strong> is below 75% (
+                  {hitlModal.targetScore}%), but another profile on your account matched{' '}
+                  <strong>&gt; 80%</strong>. We recommend mapping this report to the highlighted
+                  profile below.
+                </div>
+              )}
+
+              {hitlModal.recommendedAction === 'CREATE_NEW_PROFILE' && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-950">
+                  Match with <strong>{hitlModal.targetProfileName}</strong> is below 75% (
+                  {hitlModal.targetScore}%), and no other existing profile matched{' '}
+                  <strong>&gt; 80%</strong>. Create a new profile below using the details extracted
+                  from this report (Name, Age, Gender).
+                </div>
+              )}
+
+              {hitlModal.recommendedAction === 'CONFIRM_TARGET_PROFILE' && (
+                <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-blue-950">
+                  The name printed on the report has a minor variation (
+                  <strong>{hitlModal.targetScore}%</strong> match with{' '}
+                  <strong>{hitlModal.targetProfileName}</strong>). Confirm the target profile below
+                  to save.
+                </div>
+              )}
+
+              {/* Extracted Report Demographics Strip */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                <span>
+                  Report Name: <strong className="text-slate-900">{hitlModal.extractedName}</strong>
+                </span>
+                <span>
+                  Age:{' '}
+                  <strong className="text-slate-900">
+                    {hitlModal.extractedAge !== '' ? `${hitlModal.extractedAge} yrs` : 'Not detected'}
+                  </strong>
+                </span>
+                <span>
+                  Gender:{' '}
+                  <strong className="text-slate-900 capitalize">
+                    {hitlModal.extractedGender || 'Other'}
+                  </strong>
+                </span>
+                {hitlModal.extractedLabName && (
+                  <span>
+                    Lab: <strong className="text-slate-900">{hitlModal.extractedLabName}</strong>
+                  </span>
+                )}
+                {hitlModal.extractedReportDate && (
+                  <span>
+                    Test Date:{' '}
+                    <strong className="text-slate-900">
+                      {formatShortDate(hitlModal.extractedReportDate)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              {hitlDuplicateReport && (
+                <div className="rounded-xl bg-red-50 border border-red-200 text-red-900 p-3 text-xs font-medium flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">Duplicate Report Prevented</div>
+                    <p className="mt-0.5 text-[11px]">
+                      This profile already has an active report from{' '}
+                      <strong>{hitlDuplicateReport.source_name}</strong> for Test Date{' '}
+                      <strong>{formatShortDate(hitlDuplicateReport.report_date)}</strong> (
+                      <span className="font-mono">{hitlDuplicateReport.report_id}</span>). Select a
+                      different profile or cancel to avoid duplicating biomarker data.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {hitlModal.createdProfileId && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 p-3 text-xs font-medium">
+                  Profile <strong className="font-mono">{hitlModal.createdProfileId}</strong> was
+                  already created and selected below. Click <strong>Confirm &amp; Deduplicate</strong>{' '}
+                  to attach this report without creating a duplicate profile.
+                </div>
+              )}
+
+              {hitlModal.errorMessage && (
+                <div className="rounded-xl bg-red-50 border border-red-200 text-red-800 p-3 text-xs font-medium">
+                  {hitlModal.errorMessage}
+                </div>
+              )}
+
+              {/* Action Mode Switcher */}
+              <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  disabled={hitlSubmitting}
+                  onClick={() =>
+                    setHitlModal((h) => ({ ...h, actionMode: 'SELECT_EXISTING', errorMessage: '' }))
+                  }
+                  className={`py-2 px-3 rounded-lg font-semibold transition ${
+                    hitlModal.actionMode === 'SELECT_EXISTING'
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
+                  Use Existing Profile
+                </button>
+                <button
+                  type="button"
+                  disabled={hitlSubmitting || Boolean(hitlModal.createdProfileId)}
+                  onClick={() =>
+                    setHitlModal((h) => ({ ...h, actionMode: 'CREATE_NEW', errorMessage: '' }))
+                  }
+                  className={`py-2 px-3 rounded-lg font-semibold transition inline-flex items-center justify-center gap-1.5 disabled:opacity-40 ${
+                    hitlModal.actionMode === 'CREATE_NEW'
+                      ? 'bg-white text-blue-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Create New Profile
+                </button>
+              </div>
+
+              {/* Mode A: Select Existing Profile (Highlighting >80% Other Profile Matches) */}
+              {hitlModal.actionMode === 'SELECT_EXISTING' ? (
+                <div className="space-y-2">
+                  {hitlModal.candidates.map((cand) => {
+                    const isRecommendedOther =
+                      cand.profile_id !== hitlModal.targetProfileId && cand.score > 80;
+                    const isUploadingTarget = cand.profile_id === hitlModal.targetProfileId;
+                    const isSelected = hitlModal.chosenProfileId === cand.profile_id;
+
+                    return (
+                      <label
+                        key={cand.profile_id}
+                        className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition ${
+                          isSelected
+                            ? isRecommendedOther
+                              ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500/30'
+                              : 'bg-blue-50 border-blue-500'
+                            : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="radio"
+                            name="hitlProfile"
+                            checked={isSelected}
+                            onChange={() =>
+                              setHitlModal((h) => ({ ...h, chosenProfileId: cand.profile_id }))
+                            }
+                          />
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900">{cand.full_name}</span>
+                              {isRecommendedOther && (
+                                <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">
+                                  Recommended (&gt;80%)
+                                </span>
+                              )}
+                              {isUploadingTarget && (
+                                <span className="text-[10px] font-semibold bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded">
+                                  Current Tab
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {cand.profile_id}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`font-bold ${
+                            cand.score > 80
+                              ? 'text-emerald-700'
+                              : cand.score >= 75
+                              ? 'text-blue-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {cand.score}%
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                /* Mode B: Create New Profile Pre-Filled from Extracted Report Details */
+                <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Full Name (Extracted from Report)
+                    </label>
                     <input
-                      type="radio"
-                      name="hitlProfile"
-                      checked={hitlModal.chosenProfileId === cand.profile_id}
-                      onChange={() =>
-                        setHitlModal((h) => ({ ...h, chosenProfileId: cand.profile_id }))
+                      type="text"
+                      required
+                      value={hitlModal.newProfileData?.full_name || ''}
+                      onChange={(e) =>
+                        setHitlModal((h) => ({
+                          ...h,
+                          newProfileData: { ...h.newProfileData, full_name: e.target.value },
+                        }))
                       }
+                      placeholder="e.g., Sradhanjali Behera"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <div className="font-bold text-slate-900">{cand.full_name}</div>
-                      <div className="text-[11px] text-slate-500 font-mono">{cand.profile_id}</div>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        Age (Years)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={120}
+                        required
+                        value={hitlModal.newProfileData?.age ?? ''}
+                        onChange={(e) =>
+                          setHitlModal((h) => ({
+                            ...h,
+                            newProfileData: { ...h.newProfileData, age: e.target.value },
+                          }))
+                        }
+                        placeholder="e.g., 42"
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Gender</label>
+                      <select
+                        value={hitlModal.newProfileData?.gender || 'other'}
+                        onChange={(e) =>
+                          setHitlModal((h) => ({
+                            ...h,
+                            newProfileData: { ...h.newProfileData, gender: e.target.value },
+                          }))
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                      >
+                        <option value="male">Male</option>
+                        <option value="female">Female</option>
+                        <option value="other">Other</option>
+                      </select>
                     </div>
                   </div>
-                  <span className="font-bold text-blue-700">{cand.score}%</span>
-                </label>
-              ))}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => setHitlModal(null)}
-                className="px-4 py-2 rounded-xl border border-slate-300 font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmHitlMapping}
-                className="px-4 py-2 rounded-xl bg-blue-600 text-white font-semibold"
-              >
-                Confirm &amp; Deduplicate
-              </button>
+
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      ABHA Address (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={hitlModal.newProfileData?.abha_address || ''}
+                      onChange={(e) =>
+                        setHitlModal((h) => ({
+                          ...h,
+                          newProfileData: { ...h.newProfileData, abha_address: e.target.value },
+                        }))
+                      }
+                      placeholder="name@abdm"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono"
+                    />
+                  </div>
+
+                  {hitlModal.newProfileData?.age !== '' &&
+                    Number(hitlModal.newProfileData?.age) < 18 && (
+                      <label className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(hitlModal.newProfileData?.parental_consent)}
+                          onChange={(e) =>
+                            setHitlModal((h) => ({
+                              ...h,
+                              newProfileData: {
+                                ...h.newProfileData,
+                                parental_consent: e.target.checked,
+                              },
+                            }))
+                          }
+                          className="mt-0.5"
+                        />
+                        <span>
+                          I confirm verifiable parental/guardian consent for this minor profile under
+                          India&apos;s DPDP Rules.
+                        </span>
+                      </label>
+                    )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setHitlModal(null)}
+                  disabled={hitlSubmitting}
+                  className="px-4 py-2 rounded-xl border border-slate-300 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmHitlMapping}
+                  disabled={hitlSubmitting || Boolean(hitlDuplicateReport)}
+                  className={`px-4 py-2 rounded-xl text-white font-semibold disabled:opacity-50 ${
+                    hitlDuplicateReport
+                      ? 'bg-red-600'
+                      : hitlModal.actionMode === 'CREATE_NEW'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
+                >
+                  {hitlSubmitting
+                    ? 'Saving...'
+                    : hitlDuplicateReport
+                    ? 'Duplicate Report Blocked'
+                    : hitlModal.actionMode === 'CREATE_NEW'
+                    ? 'Create Profile & Save Report'
+                    : 'Confirm & Deduplicate'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
